@@ -1632,6 +1632,7 @@ def scrape_and_patch_trainer(
         approved_skips = 0
         retry_target_matched = False
         retry_identity_mismatch = False
+        retry_unprotected_locales = set()
         had_eligible_failure = False
         actionable_downloads = 0
         upstream_deferred = False
@@ -1789,9 +1790,13 @@ def scrape_and_patch_trainer(
                     effective_force = force and not manual_review_locales
                     if requested_locales.issubset(protected_locales) and not effective_force:
                         for protected_locale in sorted(requested_locales):
-                            print(f"[RETRY_PROTECTED] trainer={trainer_id} locale={protected_locale}")
-                        print(f"    [*] Skip/Protect: Trainer ID {trainer_id} has approved translation mappings. Skipping overwrite.")
-                        approved_skips += 1
+                            if complete_translation_retry(db, trainer_id, protected_locale):
+                                print(f"[RETRY_PROTECTED] trainer={trainer_id} locale={protected_locale}")
+                            else:
+                                had_eligible_failure = True
+                        if not had_eligible_failure:
+                            print(f"    [*] Skip/Protect: Trainer ID {trainer_id} has approved translation mappings. Skipping overwrite.")
+                            approved_skips += 1
                         continue
                     if not reprocess_existing_unapproved and not effective_force:
                         # 같은 바이너리의 pending/rejected 매핑은 전용 ready 큐를 통해서만
@@ -1806,6 +1811,7 @@ def scrape_and_patch_trainer(
                         db.table('trainers').delete().eq('id', trainer_id).execute()
                         trainer_id = None
                     else:
+                        retry_unprotected_locales = requested_locales - protected_locales
                         print(f"[*] Trainer {trainer_id}의 pending/rejected 번역을 동일 바이너리로 재검증합니다.")
                 else:
                     trainer_id = None
@@ -1908,7 +1914,11 @@ def scrape_and_patch_trainer(
                     'ko': process_translation_block, 'ja': process_translation_block_ja,
                     'de': process_translation_block_de, 'es': process_translation_block_es
                 }.items():
-                    if language_code not in requested_locales or language_code in manual_review_locales or (language_code in approved_locales and not effective_force):
+                    if language_code not in requested_locales:
+                        continue
+                    if language_code in manual_review_locales or (language_code in approved_locales and not effective_force):
+                        if not complete_translation_retry(db, trainer_id, language_code):
+                            trainer_ok = False
                         continue
                     validation = None
                     retry_recorded = False
@@ -2022,6 +2032,21 @@ def scrape_and_patch_trainer(
                     db, target_trainer_id, requested_locale, "blocked", "SOURCE_IDENTITY_MISMATCH", 0,
                 )
             had_eligible_failure = True
+        elif (
+            target_trainer_id is not None
+            and retry_target_matched
+            and failure_code in {
+                "BINARY_PE_PARSE_FAILED",
+                "SOURCE_OPTIONS_MISSING",
+                "SOURCE_TEXT_SECTION_PROTECTED",
+                "SOURCE_OPTION_INCOMPLETE",
+            }
+            and not outcome_reporter
+        ):
+            for requested_locale in sorted(retry_unprotected_locales):
+                schedule_translation_retry(
+                    db, target_trainer_id, requested_locale, "blocked", failure_code, 0,
+                )
         # 지원 URL이 403/429로 보류된 경우에는 RAR 건너뜀으로 오인하지 않는다.
         archive_only_skip = rar_skips > 0 and actionable_downloads == 0 and not upstream_deferred
         if archive_only_skip:

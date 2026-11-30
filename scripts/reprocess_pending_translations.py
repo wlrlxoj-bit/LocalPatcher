@@ -98,7 +98,9 @@ def child_result_details(returncode, output, trainer_id, locale):
         "TRANSLATION_QUOTA", "TRANSLATION_API_TEMPORARY", "TRANSLATION_PERMANENT",
         "TRANSLATION_DB_TEMPORARY", "VALIDATION_FAILED", "VALIDATION_REJECTED",
         "UPSTREAM_HTTP_403", "UPSTREAM_HTTP_429", "RETRY_LIMIT_EXCEEDED",
-        "SOURCE_URL_MISSING", "SOURCE_IDENTITY_MISMATCH", "REPROCESS_WORKER_FAILED",
+        "SOURCE_URL_MISSING", "SOURCE_IDENTITY_MISMATCH", "SOURCE_OPTION_INCOMPLETE",
+        "BINARY_PE_PARSE_FAILED", "SOURCE_OPTIONS_MISSING", "SOURCE_TEXT_SECTION_PROTECTED",
+        "REPROCESS_WORKER_FAILED",
     }
     detail = {"outcome": "failed", "code": "REPROCESS_CHILD_FAILED", "queued": False}
     # 수동 URL은 호출 전에 trainer를 모르므로 관측 실패의 0번 identity만 허용한다.
@@ -198,7 +200,7 @@ def child_result_details(returncode, output, trainer_id, locale):
     diagnostic_lines = [line[len("[SOURCE_OPTION_DIAGNOSTIC] "):]
                         for line in output.splitlines()
                         if line.startswith("[SOURCE_OPTION_DIAGNOSTIC] ")]
-    if (detail["code"] == "SOURCE_OPTION_INCOMPLETE" and not detail["queued"]
+    if (detail["code"] == "SOURCE_OPTION_INCOMPLETE" and detail["outcome"] in {"failed", "blocked"}
             and len(diagnostic_lines) == 1 and len(diagnostic_lines[0]) <= 512):
         try:
             diagnostic = json.loads(
@@ -454,8 +456,8 @@ def main():
             # 출력 유실·모순만으로 자식의 commit 여부를 판단할 수 없다.
             # 부모는 terminal 상태와 claim의 30분 lease를 그대로 보존한다.
             failures += 1
-        elif outcome == "blocked":
-            failures += 1
+        # DB의 blocked 상태로 격리(quarantine)된 항목은 큐에서 영구 제외되므로
+        # 예약 배치 자체의 실패로 집계하지 않는다(무결성 복구·발견 큐 계약과 동일).
 
     print(f"[대기열 결과] targets={len(targets)} failures={failures}")
     print("[REPROCESS_SUMMARY] " + " ".join(f"{key}={value}" for key, value in counts.items()))

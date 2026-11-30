@@ -64,9 +64,43 @@ jobs:
           PATCHER_REVALIDATE_OUTBOX_URL: https://localpatcher.com/api/internal/drain-patcher-revalidation-outbox
           PATCHER_REVALIDATE_SECRET: ${{ secrets.PATCHER_REVALIDATE_SECRET }}
         run: |
-          curl --fail --silent --show-error --request POST \
+          RESPONSE_FILE="$(mktemp)"
+          trap 'rm -f "$RESPONSE_FILE"' EXIT
+          CURL_EXIT=0
+          HTTP_STATUS="$(curl --silent --show-error --connect-timeout 10 --max-time 30 \
+            --output "$RESPONSE_FILE" --write-out '%{http_code}' \
+            --request POST \
             --header "Authorization: Bearer ${PATCHER_REVALIDATE_SECRET}" \
-            "${PATCHER_REVALIDATE_OUTBOX_URL}"
+            "${PATCHER_REVALIDATE_OUTBOX_URL}")" || CURL_EXIT=$?
+          if [ "$CURL_EXIT" -ne 0 ]; then
+            case "$CURL_EXIT" in
+              6|7|28)
+                HTTP_STATUS="${HTTP_STATUS:-000}"
+                echo "::warning::[OUTBOX_DRAIN_DEFERRED] status=${HTTP_STATUS}"
+                exit 0
+                ;;
+              *)
+                echo "[OUTBOX_DRAIN_FAILED] status=${HTTP_STATUS:-000} curl_exit=${CURL_EXIT}" >&2
+                cat "$RESPONSE_FILE" >&2 || true
+                exit 1
+                ;;
+            esac
+          fi
+          case "$HTTP_STATUS" in
+            2[0-9][0-9])
+              cat "$RESPONSE_FILE"
+              exit 0
+              ;;
+            402|502|503|504)
+              echo "::warning::[OUTBOX_DRAIN_DEFERRED] status=${HTTP_STATUS}"
+              exit 0
+              ;;
+            *)
+              echo "[OUTBOX_DRAIN_FAILED] status=${HTTP_STATUS}" >&2
+              cat "$RESPONSE_FILE" >&2
+              exit 1
+              ;;
+          esac
 
   crawl:
     needs: validate-inputs

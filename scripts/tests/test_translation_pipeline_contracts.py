@@ -390,6 +390,17 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("github.event_name == 'schedule'", workflow)
         self.assertIn("--limit 4", workflow)
 
+    def test_outbox_drain_defers_deployment_disabled_and_gateway_errors_without_masking_auth_or_500(self):
+        workflow = (SCRIPTS.parent / ".github" / "workflows" / "scraper.yml").read_text(encoding="utf-8")
+        job = workflow.split("  drain-patcher-revalidation-outbox:\n", 1)[1].split("\n  crawl:", 1)[0]
+        self.assertNotIn("curl --fail", job)
+        self.assertIn("--write-out '%{http_code}'", job)
+        self.assertIn("2[0-9][0-9])", job)
+        self.assertIn("402|502|503|504)", job)
+        self.assertIn("6|7|28)", job)
+        self.assertIn('echo "::warning::[OUTBOX_DRAIN_DEFERRED] status=${HTTP_STATUS}"', job)
+        self.assertIn('echo "[OUTBOX_DRAIN_FAILED] status=${HTTP_STATUS}" >&2', job)
+
 
 if __name__ == "__main__":
     unittest.main()

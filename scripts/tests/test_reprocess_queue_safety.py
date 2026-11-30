@@ -613,6 +613,227 @@ class ReprocessQueueSafetyTests(unittest.TestCase):
         self.assertIn("game_id = matched_trainer_rows[0]['game_id']", source)
         self.assertNotIn("trainer_id = trainer_res.data[0]['id']", source)
 
+    def _load_pinpoint_scraper_scope(self, *, trainer_id, mappings, source_complete=True, rpc_ok=True):
+        """--url --trainer-id 경로에서 실제 큐 RPC와 scraper main을 외부 호출 없이 연결한다."""
+        import contextlib
+        import hashlib
+        import io
+        import zipfile
+
+        scraper_path = TESTS_DIR.parent / "scraper.py"
+        tree = ast.parse(scraper_path.read_text(encoding="utf-8"))
+
+        class Link(dict):
+            text = "Fixture Trainer +50"
+
+        anchor = Link(href="https://fixture.invalid/downloads/fixture.exe")
+        soup = mock.Mock()
+        soup.select_one.return_value = None
+        soup.select.return_value = [anchor]
+        response = SimpleNamespace(status_code=200, content=b"MZfixture", text="ok")
+
+        rpc_calls = []
+        db = mock.Mock()
+
+        def table(name):
+            query = mock.Mock()
+            for method in ("select", "eq", "update", "range"):
+                getattr(query, method).return_value = query
+            if name == "trainers":
+                data = [{"id": trainer_id, "game_id": 10}]
+            elif name == "translation_mappings":
+                data = list(mappings)
+            else:
+                data = []
+            query.execute.return_value = SimpleNamespace(data=data)
+            return query
+
+        def rpc(name, payload):
+            rpc_calls.append((name, dict(payload)))
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=rpc_ok))
+
+        db.table.side_effect = table
+        db.rpc.side_effect = rpc
+        translator = mock.Mock(return_value="Num 1 - 번역")
+
+        def fake_source_completeness(_text, expected, diagnostic=None):
+            if not source_complete and diagnostic is not None:
+                diagnostic.update(reason="COUNT_MISMATCH", expected=expected, actual=2)
+            return source_complete, (expected if source_complete else 2)
+
+        scope = {
+            "Client": object,
+            "argparse": argparse,
+            "sys": sys,
+            "json": json,
+            "SUPABASE_URL": "fixture",
+            "SUPABASE_KEY": "fixture",
+            "create_client": lambda *args: db,
+            "db_dictionary_ko": {},
+            "db_dictionary_ja": {},
+            "paced_fling_get": mock.Mock(return_value=response),
+            "BeautifulSoup": lambda *args: soup,
+            "latest_supported_download": lambda links: (anchor, 0),
+            "normalize_fling_slug": lambda value: "fixture",
+            "recover_official_archive": lambda value, headers: value,
+            "retry_after_delay_seconds": lambda *args, **kwargs: 0,
+            "sleep_for_fling_retry": lambda *args: False,
+            "should_retry_upstream_status": lambda *args: False,
+            "defer_existing_trainers_for_upstream": mock.Mock(return_value=False),
+            "is_rar_archive": lambda *args: False,
+            "hashlib": hashlib,
+            "zipfile": zipfile,
+            "io": io,
+            "parse_pe_binary": mock.Mock(return_value=SimpleNamespace(PointerToRawData=0, SizeOfRawData=2)),
+            "scan_cheat_string_offset": mock.Mock(return_value={
+                "offset_dec": 10,
+                "original_text": "Num 1 - Health\nNum 2 - Ammo",
+                "encoding": "utf-8",
+                "max_char_len": 100,
+            }),
+            "parse_trainer_version": lambda text: ("v1", 50),
+            "source_block_completeness": fake_source_completeness,
+            "TRANSLATION_PROVIDER": "gemini",
+            "FLING_429_RETRY_MAX_SECONDS": 10,
+            "process_translation_block": translator,
+            "process_translation_block_ja": translator,
+            "process_translation_block_de": translator,
+            "process_translation_block_es": translator,
+            "validate_translation": mock.Mock(return_value=SimpleNamespace(ok=True, issues=[], codes=[])),
+            "save_validated_draft": mock.Mock(return_value=SimpleNamespace(value="approved")),
+            "learn_approved_option_labels": mock.Mock(),
+            "revalidate_patcher_after_automation": mock.Mock(),
+        }
+        functions = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in {
+                "schedule_translation_retry",
+                "complete_translation_retry",
+                "scrape_and_patch_trainer",
+                "page_result",
+                "main",
+            }
+        ]
+        exec(compile(ast.Module(body=functions, type_ignores=[]), str(scraper_path), "exec"), scope)
+        return scope, rpc_calls, translator, contextlib, io
+
+    def test_url_trainer_id_source_option_incomplete_schedules_blocked_and_quarantines_cleanly(self):
+        """--url --trainer-id에서 SOURCE_OPTION_INCOMPLETE는 큐를 blocked로 전환해 무한 재시도를 막는다."""
+        scope, rpc_calls, translator, contextlib, io = self._load_pinpoint_scraper_scope(
+            trainer_id=2695,
+            mappings=[],
+            source_complete=False,
+            rpc_ok=True,
+        )
+        stdout = io.StringIO()
+        with mock.patch.object(
+            sys, "argv",
+            ["scraper.py", "--url", "https://flingtrainer.com/trainer/fixture/", "--languages", "ko", "--trainer-id", "2695"],
+        ), contextlib.redirect_stdout(stdout):
+            child_rc = scope["main"]()
+
+        self.assertEqual(child_rc, 1)
+        translator.assert_not_called()
+        self.assertEqual(rpc_calls, [(
+            "schedule_translation_retry",
+            {
+                "p_trainer_id": 2695,
+                "p_language_code": "ko",
+                "p_state": "blocked",
+                "p_failure_code": "SOURCE_OPTION_INCOMPLETE",
+                "p_delay_seconds": 0,
+            },
+        )])
+        child_out = stdout.getvalue()
+        self.assertIn("[RETRY_QUEUED] trainer=2695 locale=ko state=blocked code=SOURCE_OPTION_INCOMPLETE", child_out)
+        self.assertIn("[SCRAPE_FAILURE] trainer=2695 locale=ko code=SOURCE_OPTION_INCOMPLETE", child_out)
+
+        reprocess_script = TESTS_DIR.parent / "reprocess_pending_translations.py"
+        reprocess_fns = [
+            node for node in ast.parse(reprocess_script.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef)
+        ]
+        run = mock.Mock(return_value=SimpleNamespace(returncode=child_rc, stdout=child_out, stderr=""))
+        reprocess_scope = {
+            "argparse": argparse,
+            "os": os,
+            "sys": sys,
+            "__file__": str(reprocess_script),
+            "subprocess": SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired),
+            "time": SimpleNamespace(monotonic=lambda: 100),
+            "create_client": lambda *args: mock.Mock(),
+        }
+        exec(compile(ast.Module(body=reprocess_fns, type_ignores=[]), str(reprocess_script), "exec"), reprocess_scope)
+        reprocess_scope["claim_due_retry_targets"] = mock.Mock(return_value=([
+            ("https://flingtrainer.com/trainer/fixture/", 2695, "ko"),
+        ], []))
+
+        with mock.patch.dict(os.environ, {
+            "NEXT_PUBLIC_SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_SERVICE_ROLE_KEY": "test-only",
+        }, clear=True), mock.patch.object(sys, "argv", [str(reprocess_script), "--apply"]), \
+                mock.patch("builtins.print") as parent_out:
+            self.assertEqual(reprocess_scope["main"](), 0)
+
+        lines = [call.args[0] for call in parent_out.call_args_list]
+        self.assertIn("[REPROCESS_RESULT] trainer=2695 locale=ko outcome=blocked code=SOURCE_OPTION_INCOMPLETE exit=1", lines)
+        self.assertIn("[REPROCESS_SOURCE_DIAGNOSTIC] trainer=2695 locale=ko reason=COUNT_MISMATCH expected=50 actual=2", lines)
+        self.assertIn("[REPROCESS_SUMMARY] approved=0 preserved=0 deferred=0 blocked=1 skipped=0 unconfirmed=0 failed=0", lines)
+
+    def test_retry_protected_completes_retry_queue_row_and_fails_closed_on_rpc_error(self):
+        """보호된 승인/수동 매핑([RETRY_PROTECTED])은 complete_translation_retry로 큐 슬롯 누수를 해소한다."""
+        protected_cases = [
+            ("approved_mapping", [{"id": 1, "language_code": "ko", "is_approved": True, "translation_provider": "gemini", "translation_status": "approved"}]),
+            ("manual_pending", [{"id": 2, "language_code": "ko", "is_approved": False, "translation_provider": "manual", "translation_status": "pending"}]),
+        ]
+        details, = load_functions("reprocess_pending_translations.py", ["child_result_details"])
+
+        for label, mappings in protected_cases:
+            with self.subTest(case=label):
+                scope, rpc_calls, translator, contextlib, io = self._load_pinpoint_scraper_scope(
+                    trainer_id=2661,
+                    mappings=mappings,
+                    source_complete=True,
+                    rpc_ok=True,
+                )
+                stdout = io.StringIO()
+                with mock.patch.object(
+                    sys, "argv",
+                    ["scraper.py", "--url", "https://flingtrainer.com/trainer/fixture/", "--languages", "ko", "--trainer-id", "2661"],
+                ), contextlib.redirect_stdout(stdout):
+                    rc = scope["main"]()
+
+                self.assertEqual(rc, 0)
+                translator.assert_not_called()
+                self.assertEqual(rpc_calls, [(
+                    "complete_translation_retry",
+                    {"p_trainer_id": 2661, "p_language_code": "ko"},
+                )])
+                out = stdout.getvalue()
+                self.assertIn("[RETRY_COMPLETED] trainer=2661 locale=ko", out)
+                self.assertIn("[RETRY_PROTECTED] trainer=2661 locale=ko", out)
+                parsed = details(rc, out, 2661, "ko")
+                self.assertEqual((parsed["outcome"], parsed["code"]), ("preserved", "EXISTING_MAPPING_PROTECTED"))
+
+        # complete_translation_retry RPC가 실패하면 [RETRY_PROTECTED]를 위조하지 않고 실패로 반환한다.
+        fail_scope, fail_calls, _, contextlib, io = self._load_pinpoint_scraper_scope(
+            trainer_id=2661,
+            mappings=protected_cases[0][1],
+            source_complete=True,
+            rpc_ok=False,
+        )
+        fail_stdout = io.StringIO()
+        with mock.patch.object(
+            sys, "argv",
+            ["scraper.py", "--url", "https://flingtrainer.com/trainer/fixture/", "--languages", "ko", "--trainer-id", "2661"],
+        ), contextlib.redirect_stdout(fail_stdout):
+            fail_rc = fail_scope["main"]()
+        self.assertEqual(fail_rc, 1)
+        self.assertEqual(len(fail_calls), 1)
+        self.assertNotIn("[RETRY_PROTECTED]", fail_stdout.getvalue())
+        self.assertEqual(details(fail_rc, fail_stdout.getvalue(), 2661, "ko")["outcome"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()
