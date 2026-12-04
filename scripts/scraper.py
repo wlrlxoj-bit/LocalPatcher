@@ -19,6 +19,7 @@ from fling_utils import (
     normalize_fling_slug,
     parse_trainer_version,
 )
+from indexnow import notify_indexnow_for_trainer
 from translation_validation import (
     is_option_candidate,
     is_untranslated_option_label,
@@ -189,6 +190,7 @@ def revalidate_patcher_after_automation(trainer_id, db=None):
     """
     if type(trainer_id) is not int or trainer_id <= 0:
         return False
+    revalidated = False
     if not PATCHER_REVALIDATE_URL or not PATCHER_REVALIDATE_SECRET:
         print("[PATCHER_REVALIDATE_NOT_CONFIGURED]")
     else:
@@ -201,35 +203,45 @@ def revalidate_patcher_after_automation(trainer_id, db=None):
             )
             if response.status_code == 200:
                 print(f"[PATCHER_REVALIDATED] trainer={trainer_id}")
-                return True
-            status = (
-                response.status_code
-                if type(response.status_code) is int and 100 <= response.status_code <= 599
-                else 0
-            )
-            print(f"[PATCHER_REVALIDATE_FAILED] trainer={trainer_id} status={status}")
+                revalidated = True
+            else:
+                status = (
+                    response.status_code
+                    if type(response.status_code) is int and 100 <= response.status_code <= 599
+                    else 0
+                )
+                print(f"[PATCHER_REVALIDATE_FAILED] trainer={trainer_id} status={status}")
         except requests.RequestException:
             print(f"[PATCHER_REVALIDATE_FAILED] trainer={trainer_id} status=network")
         except Exception:
             # 비-RequestException 예외 원문에 URL·비밀키가 포함될 수 있어 status=0으로만 기록한다.
             print(f"[PATCHER_REVALIDATE_FAILED] trainer={trainer_id} status=0")
-    if db is None:
-        return False
-    try:
-        result = db.rpc("refresh_patcher_index_and_enqueue", {"p_trainer_id": trainer_id}).execute()
-        if (
-            result is not None
-            and not getattr(result, "error", None)
-            and type(getattr(result, "data", None)) is int
-            and result.data >= 0
-        ):
-            print(f"[PATCHER_REVALIDATE_FALLBACK_ENQUEUED] trainer={trainer_id}")
-            return True
-        print(f"[PATCHER_REVALIDATE_FALLBACK_FAILED] trainer={trainer_id}")
-        return False
-    except Exception:
-        print(f"[PATCHER_REVALIDATE_FALLBACK_FAILED] trainer={trainer_id}")
-        return False
+    if not revalidated:
+        if db is None:
+            return False
+        try:
+            result = db.rpc("refresh_patcher_index_and_enqueue", {"p_trainer_id": trainer_id}).execute()
+            if (
+                result is not None
+                and not getattr(result, "error", None)
+                and type(getattr(result, "data", None)) is int
+                and result.data >= 0
+            ):
+                print(f"[PATCHER_REVALIDATE_FALLBACK_ENQUEUED] trainer={trainer_id}")
+                revalidated = True
+            else:
+                print(f"[PATCHER_REVALIDATE_FALLBACK_FAILED] trainer={trainer_id}")
+                return False
+        except Exception:
+            print(f"[PATCHER_REVALIDATE_FALLBACK_FAILED] trainer={trainer_id}")
+            return False
+    indexnow_notifier = globals().get("notify_indexnow_for_trainer")
+    if callable(indexnow_notifier):
+        try:
+            indexnow_notifier(trainer_id, db=db)
+        except Exception:
+            pass
+    return True
 
 # Dictionary of common trainer translations for cost-free instant translation mapping
 COMMON_TRANSLATIONS = {
