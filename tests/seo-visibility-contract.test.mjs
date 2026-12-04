@@ -70,7 +70,7 @@ test('색인 자격은 4개 자동 현지화 언어의 최신 승인·완전 번
   assert.match(source, /rows\.every\(\(row\) => row\.is_approved/);
   assert.match(source, /OPTION_KEY_PATTERN/);
   assert.match(source, /translation_validation\.py의 OPTION_RE/);
-  assert.match(source, /optionLabels\.length >= optionCount/);
+  assert.match(source, /originalOptionLabels\.length >= optionCount && translatedOptionLabels\.length >= optionCount/);
   assert.match(source, /original_text\.trim\(\)\.length > 0/);
   assert.match(source, /translated_text\.trim\(\)\.length > 0/);
   assert.match(source, /if \(!isAutoLocalizationLocale\(locale\) \|\| !supabase\) return emptyResult/);
@@ -84,10 +84,10 @@ test('색인 자격은 4개 자동 현지화 언어의 최신 승인·완전 번
 
 test('색인 자격 옵션 판정은 번역 검증기와 같은 단축키 형식을 세고 잘못된 줄은 거절한다', async () => {
   const { getLatestPatcherTrainer, hasCompleteApprovedMappings } = await loadEligibilityFunctions();
-  const approvedRow = original_text => ({
+  const approvedRow = (original_text, translated_text = original_text) => ({
     trainer_id: 1,
     original_text,
-    translated_text: '검증된 번역문',
+    translated_text,
     is_approved: true,
   });
 
