@@ -190,7 +190,7 @@ test('실제 화면 옵션 자격은 줄바꿈으로 분리된 Num 특수키 및
     assert.equal(module.hasCompleteApprovedMappings([{ original_text, translated_text: '검증 번역', is_approved: true }], 1), false);
   }
   assert.equal(module.hasCompleteApprovedMappings([{
-    original_text: 'Num\t1 - Health', translated_text: '검증 번역', is_approved: true,
+    original_text: 'Num\t1 - Health', translated_text: 'Num\t1 - 체력', is_approved: true,
   }], 1), true);
 });
 

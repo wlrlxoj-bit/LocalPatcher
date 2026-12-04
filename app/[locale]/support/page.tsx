@@ -16,6 +16,7 @@ export default async function SupportPage({ params }: { params: Promise<{ locale
       <div className="mb-6">
         <Link 
           href={`/${currentLocale}`} 
+          prefetch={false}
           className="inline-flex items-center space-x-2 text-xs font-semibold text-slate-400 hover:text-cyan-400 transition-colors"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
