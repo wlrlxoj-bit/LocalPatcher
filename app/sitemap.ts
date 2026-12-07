@@ -2,6 +2,7 @@ import { MetadataRoute } from 'next';
 import { SITE_URL } from '@/lib/site';
 import { AUTO_LOCALIZATION_LOCALES, getPatcherSitemapSnapshotEntries } from '@/lib/content-eligibility';
 import { GENRE_HUBS } from '@/lib/i18n/genres';
+import { PRIORITY_HUB_KINDS } from '@/lib/i18n/hubs';
 
 export const revalidate = 86400;
 
@@ -45,6 +46,22 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
         changeFrequency: path === '' ? 'daily' : 'monthly',
         priority: path === '' ? 1.0 : (path === '/guides' || path === '/faq') ? 0.6 : 0.3,
         alternates: { languages: staticLanguages },
+      });
+    }
+  }
+
+  // 2.25. Priority SEO hub pages for each indexable locale (4 locales × 2 hubs = 8 URLs)
+  for (const locale of locales) {
+    for (const hubKind of PRIORITY_HUB_KINDS) {
+      const hubLanguages: Record<string, string> = Object.fromEntries(
+        locales.map((candidate) => [candidate, `${SITE_URL}/${candidate}/${hubKind}`]),
+      );
+      hubLanguages['x-default'] = hubLanguages.ko ?? `${SITE_URL}/${locales[0]}/${hubKind}`;
+      sitemapEntries.push({
+        url: `${SITE_URL}/${locale}/${hubKind}`,
+        changeFrequency: 'daily',
+        priority: 0.9,
+        alternates: { languages: hubLanguages },
       });
     }
   }

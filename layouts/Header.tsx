@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Shield, Globe, Menu, X } from 'lucide-react';
 import { getCommonDict, getPatcherDict, Locale } from '@/lib/i18n';
+import { getPriorityHubNavLabels } from '@/lib/i18n/hubs';
 import { PUBLIC_LOCALIZATION_LOCALES } from '@/lib/site';
 
 interface HeaderProps {
@@ -13,6 +14,7 @@ interface HeaderProps {
 export default function Header({ locale }: HeaderProps) {
   const t = getCommonDict(locale);
   const pt = getPatcherDict(locale);
+  const hubLabels = getPriorityHubNavLabels(locale);
   const pathname = usePathname();
   const router = useRouter();
   const [isLangDropdownOpen, setIsLangDropdownOpen] = useState(false);
@@ -67,9 +69,23 @@ export default function Header({ locale }: HeaderProps) {
           <Link
             href={`/${locale}`}
             prefetch={false}
-            className={`${pathname === `/${locale}` || pathname.includes('/patcher') ? 'text-cyan-400 font-semibold' : 'text-slate-400 hover:text-slate-200'} transition-colors duration-200`}
+            className={`${pathname === `/${locale}` || pathname.includes('/patcher') ? 'text-cyan-400 font-semibold' : 'text-slate-400 hover:text-slate-200'} transition-colors duration-200 whitespace-nowrap`}
           >
             {t.backToHome}
+          </Link>
+          <Link
+            href={`/${locale}/popular`}
+            prefetch={false}
+            className={`${pathname.startsWith(`/${locale}/popular`) ? 'text-cyan-400 font-semibold' : 'text-slate-400 hover:text-slate-200'} transition-colors duration-200 whitespace-nowrap`}
+          >
+            {hubLabels.popular}
+          </Link>
+          <Link
+            href={`/${locale}/latest`}
+            prefetch={false}
+            className={`${pathname.startsWith(`/${locale}/latest`) ? 'text-cyan-400 font-semibold' : 'text-slate-400 hover:text-slate-200'} transition-colors duration-200 whitespace-nowrap`}
+          >
+            {hubLabels.latest}
           </Link>
           <Link
             href={`/${locale}/guides`}
@@ -150,6 +166,22 @@ export default function Header({ locale }: HeaderProps) {
               className={`${pathname === `/${locale}` || pathname.includes('/patcher') ? 'text-cyan-400 font-semibold' : 'text-slate-400'} transition-colors`}
             >
               {t.backToHome}
+            </Link>
+            <Link
+              href={`/${locale}/popular`}
+              prefetch={false}
+              onClick={() => setIsMobileMenuOpen(false)}
+              className={`${pathname.startsWith(`/${locale}/popular`) ? 'text-cyan-400 font-semibold' : 'text-slate-400'} transition-colors`}
+            >
+              {hubLabels.popular}
+            </Link>
+            <Link
+              href={`/${locale}/latest`}
+              prefetch={false}
+              onClick={() => setIsMobileMenuOpen(false)}
+              className={`${pathname.startsWith(`/${locale}/latest`) ? 'text-cyan-400 font-semibold' : 'text-slate-400'} transition-colors`}
+            >
+              {hubLabels.latest}
             </Link>
             <Link
               href={`/${locale}/guides`}
