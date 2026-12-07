@@ -4,8 +4,9 @@ import GamesListClient from '@/components/GamesListClient';
 import { getGamesWithTrainers } from '@/lib/supabase';
 import { Locale, getCommonDict, getLayoutMetadata } from '@/lib/i18n/index';
 import { GENRE_HUBS, getGenreNavLabel } from '@/lib/i18n/genres';
+import { getPriorityHubNavLabels } from '@/lib/i18n/hubs';
 import { SITE_URL } from '@/lib/site';
-import { ShieldCheck, Zap, Info } from 'lucide-react';
+import { ShieldCheck, Zap, Info, Flame, Sparkles } from 'lucide-react';
 import GamesListSkeleton from '@/components/GamesListSkeleton';
 import PatcherLinkDirectory from '@/components/PatcherLinkDirectory';
 import { canonicalizeListedGameSlug } from '@/lib/game-slug-aliases';
@@ -24,9 +25,10 @@ async function GamesFetcher({ locale }: { locale: Locale }) {
   const eligibleGamesData = directoryCandidates.filter((game) =>
     eligibleSlugs.has(canonicalizeListedGameSlug(game.slug, existingSlugs, titleBySlug))
   );
-  const games = eligibleGamesData.map(({ trainers, genres, ...game }) => {
+  const games = eligibleGamesData.map(({ trainers, genres, download_count, ...game }) => {
     void trainers;
     void genres;
+    void download_count;
     return game;
   });
   const gameBySlug = new Map(eligibleGamesData.map(game => [game.slug, game]));
@@ -60,6 +62,7 @@ export default async function LocalePage({
   const { locale } = await params;
   const currentLocale = (locale === 'en' || locale === 'ja' || locale === 'ko' || locale === 'de' || locale === 'es') ? (locale as Locale) : 'ko';
   const t = getCommonDict(currentLocale);
+  const hubLabels = getPriorityHubNavLabels(currentLocale);
   const meta = getLayoutMetadata(currentLocale);
   const websiteJsonLd = {
     '@context': 'https://schema.org',
@@ -125,11 +128,27 @@ export default async function LocalePage({
         </div>
       </div>
 
-      {/* Crawlable Genre Hub Navigation Bar */}
+      {/* Crawlable Priority & Genre Hub Navigation Bar */}
       <nav
         aria-label={getGenreNavLabel(currentLocale)}
         className="w-full max-w-5xl mb-10 flex flex-wrap items-center justify-center gap-2"
       >
+        <Link
+          href={`/${currentLocale}/popular`}
+          prefetch={false}
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold border border-cyan-500/40 bg-cyan-950/40 text-cyan-300 hover:border-cyan-400/70 hover:bg-cyan-900/40 transition-colors"
+        >
+          <Flame className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
+          <span>{hubLabels.popular}</span>
+        </Link>
+        <Link
+          href={`/${currentLocale}/latest`}
+          prefetch={false}
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold border border-indigo-500/40 bg-indigo-950/40 text-indigo-300 hover:border-indigo-400/70 hover:bg-indigo-900/40 transition-colors"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-indigo-400" aria-hidden="true" />
+          <span>{hubLabels.latest}</span>
+        </Link>
         {GENRE_HUBS.map((hub) => (
           <Link
             key={hub.slug}

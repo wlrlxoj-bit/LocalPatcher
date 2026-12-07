@@ -1,6 +1,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { getCommonDict, Locale } from '@/lib/i18n/index';
+import { getPriorityHubNavLabels } from '@/lib/i18n/hubs';
 
 interface FooterProps {
   locale: Locale;
@@ -8,6 +9,7 @@ interface FooterProps {
 
 export default function Footer({ locale }: FooterProps) {
   const t = getCommonDict(locale);
+  const hubLabels = getPriorityHubNavLabels(locale);
 
   return (
     <footer className="border-t border-slate-800/60 bg-slate-950/40 py-8 mt-16">
@@ -23,6 +25,8 @@ export default function Footer({ locale }: FooterProps) {
 
         {/* Right Side: Links */}
         <div className="flex flex-wrap gap-x-6 gap-y-2 justify-center md:justify-end min-w-[240px] text-slate-400">
+          <Link href={`/${locale}/popular`} prefetch={false} className="hover:text-slate-200 transition-colors">{hubLabels.popular}</Link>
+          <Link href={`/${locale}/latest`} prefetch={false} className="hover:text-slate-200 transition-colors">{hubLabels.latest}</Link>
           <Link href={`/${locale}/about`} prefetch={false} className="hover:text-slate-200 transition-colors">{t.aboutLink}</Link>
           <Link href={`/${locale}/editorial-policy`} prefetch={false} className="hover:text-slate-200 transition-colors">{t.editorialLink}</Link>
           <Link href={`/${locale}/contact`} prefetch={false} className="hover:text-slate-200 transition-colors">{t.contactLink}</Link>

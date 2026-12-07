@@ -43,6 +43,7 @@ export interface Game {
   tags?: string[] | null;
   is_popular?: boolean;
   popularity_index?: number;
+  download_count?: number | null;
 }
 
 // Mock database data
@@ -383,6 +384,7 @@ export const getGamesWithTrainers = unstable_cache(async (): Promise<ListedGame[
       genres: Array.isArray(game.genres) ? game.genres : null,
       is_popular: game.is_popular,
       popularity_index: game.popularity_index,
+      download_count: game.download_count,
       trainers: game.trainers,
     })));
     offset += data.length;
