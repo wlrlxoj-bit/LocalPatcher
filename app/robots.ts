@@ -1,7 +1,8 @@
 import { MetadataRoute } from 'next';
 import { SITE_URL } from '@/lib/site';
 
-export const revalidate = 86400;
+// robots.txt는 변경 빈도가 낮아 7일 ISR로 캐시합니다.
+export const revalidate = 604800;
 
 export default function robots(): MetadataRoute.Robots {
   return {
@@ -28,6 +29,15 @@ export default function robots(): MetadataRoute.Robots {
           'SemrushBot',
           'MJ12bot',
           'DotBot',
+          'Amazonbot',
+          'Applebot-Extended',
+          'PetalBot',
+          'BLEXBot',
+          'DataForSeoBot',
+          'Barkrowler',
+          'meta-externalagent',
+          'FacebookBot',
+          'Scrapy',
         ],
         disallow: '/',
       },

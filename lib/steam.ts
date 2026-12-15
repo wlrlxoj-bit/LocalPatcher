@@ -1,15 +1,28 @@
+import { unstable_cache } from 'next/cache';
+
+// Steam 뉴스·상세 정보는 7일 동안 최소 추출 결과만 Data Cache에 보관해 8KB 쓰기 단위를 최소화합니다.
+const STEAM_CACHE_REVALIDATE_SECONDS = 604800;
+
+const STEAM_LANG_MAP: Record<string, string> = {
+  ko: 'koreana',
+  en: 'english',
+  ja: 'japanese',
+  de: 'german',
+  es: 'spanish',
+};
+
 export interface SteamNewsItem {
   gid: string;
   title: string;
   url: string;
-  is_external_url: boolean;
-  author: string;
-  contents: string;
-  feedlabel: string;
   date: number;
-  feedname: string;
-  feed_type: number;
-  appid: number;
+  is_external_url?: boolean;
+  author?: string;
+  contents?: string;
+  feedlabel?: string;
+  feedname?: string;
+  feed_type?: number;
+  appid?: number;
 }
 
 export interface SteamNewsResponse {
@@ -19,24 +32,41 @@ export interface SteamNewsResponse {
   };
 }
 
-export async function getSteamNews(appId: number, count: number = 3): Promise<SteamNewsItem[]> {
-  try {
+const fetchCachedSteamNews = unstable_cache(
+  async (appId: number, count: number): Promise<SteamNewsItem[]> => {
     const res = await fetch(
       `https://api.steampowered.com/ISteamNews/GetNewsForApp/v0002/?appid=${appId}&count=${count * 4}&maxlength=300&format=json`,
       {
-        next: { revalidate: 86400 }, // 24시간 캐시로 ISR 쓰기 빈도 완화
+        // 원본 전체 응답을 Data Cache에 쓰지 않고, 필터링된 최소 공지 항목만 캐시합니다.
+        cache: 'no-store',
       }
     );
 
     if (!res.ok) {
-      console.error(`Failed to fetch Steam news for app ${appId}: ${res.statusText}`);
-      return [];
+      throw new Error(`Failed to fetch Steam news for app ${appId}: ${res.statusText}`);
     }
 
     const data = (await res.json()) as SteamNewsResponse;
     const items = data.appnews?.newsitems || [];
-    // Only return official steam community announcements (feed_type 1)
-    return items.filter(item => item.feed_type === 1).slice(0, count);
+    // 공식 Steam 커뮤니티 공지(feed_type === 1) 중 SteamNews.tsx가 실제로 사용하는 4개 필드만 보관합니다.
+    return items
+      .filter((item) => item.feed_type === 1)
+      .slice(0, count)
+      .map((item) => ({
+        gid: item.gid,
+        title: item.title,
+        url: item.url,
+        date: item.date,
+      }));
+  },
+  ['steam-news-minimal'],
+  { revalidate: STEAM_CACHE_REVALIDATE_SECONDS }
+);
+
+/** 지정된 Steam 앱의 공식 커뮤니티 공지 최대 count건을 7일 캐시로 조회합니다. */
+export async function getSteamNews(appId: number, count: number = 3): Promise<SteamNewsItem[]> {
+  try {
+    return await fetchCachedSteamNews(appId, count);
   } catch (error) {
     console.error(`Error fetching Steam news for app ${appId}:`, error);
     return [];
@@ -56,26 +86,45 @@ export interface SteamAppDetails {
   };
 }
 
-export async function getSteamAppDetails(appId: number, locale: string = 'en'): Promise<SteamAppDetails | null> {
-  const langMap: Record<string, string> = { ko: 'koreana', en: 'english', ja: 'japanese', de: 'german', es: 'spanish' };
-  const steamLang = langMap[locale] || 'english';
-  try {
+const fetchCachedSteamAppDetails = unstable_cache(
+  async (appId: number, steamLang: string): Promise<SteamAppDetails | null> => {
     const res = await fetch(
       `https://store.steampowered.com/api/appdetails?appids=${appId}&l=${steamLang}`,
       {
-        next: { revalidate: 3600 * 24 }, // Cache for 24 hours
+        // 30~120KB 원본 appdetails JSON을 직접 캐시하지 않고 pc_requirements만 추출해 캐시합니다.
+        cache: 'no-store',
       }
     );
 
     if (!res.ok) {
-      return null;
+      throw new Error(`Failed to fetch Steam app details for ${appId}: ${res.statusText}`);
     }
 
     const data = await res.json();
-    if (data[appId]?.success) {
-      return data[appId].data as SteamAppDetails;
+    if (!data[appId]?.success) {
+      return null;
     }
-    return null;
+
+    const rawReq = data[appId].data?.pc_requirements;
+    const pcRequirements =
+      rawReq && !Array.isArray(rawReq) && typeof rawReq === 'object'
+        ? {
+            ...(typeof rawReq.minimum === 'string' ? { minimum: rawReq.minimum } : {}),
+            ...(typeof rawReq.recommended === 'string' ? { recommended: rawReq.recommended } : {}),
+          }
+        : undefined;
+
+    return { pc_requirements: pcRequirements };
+  },
+  ['steam-app-details-pc-requirements'],
+  { revalidate: STEAM_CACHE_REVALIDATE_SECONDS }
+);
+
+/** 지정된 Steam 앱의 PC 시스템 요구 사항(pc_requirements)만 7일 캐시로 조회합니다. */
+export async function getSteamAppDetails(appId: number, locale: string = 'en'): Promise<SteamAppDetails | null> {
+  const steamLang = STEAM_LANG_MAP[locale] || 'english';
+  try {
+    return await fetchCachedSteamAppDetails(appId, steamLang);
   } catch (error) {
     console.error(`Error fetching Steam app details for ${appId}:`, error);
     return null;

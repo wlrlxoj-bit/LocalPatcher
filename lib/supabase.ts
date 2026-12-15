@@ -390,15 +390,19 @@ export const getGamesWithTrainers = unstable_cache(async (): Promise<ListedGame[
     offset += data.length;
   }
   return processData(games);
-}, ['games-with-trainers'], { revalidate: 86400 });
+}, ['games-with-trainers'], { revalidate: 172800 });
 
+// 인기·연관 게임 카드 렌더링에 필요한 최소 컬럼만 조회해 Data Cache 쓰기 크기를 줄입니다.
+// 운영 DB에 없을 수 있는 선택적 컬럼(title_de, title_es)은 SQL에서 요구하지 않습니다.
+const PUBLIC_GAME_CARD_COLUMNS =
+  'id,slug,title_en,title_ko,title_ja,cover_image_url,anti_cheat';
 
 export const getPopularGamesWithTrainers = unstable_cache(async () => {
   if (!supabase) return [];
   try {
     const { data, error } = await supabase
       .from('games')
-      .select('*, trainers(id, version_str, option_count)')
+      .select(`${PUBLIC_GAME_CARD_COLUMNS},trainers(id,version_str,option_count)`)
       .eq('is_popular', true)
       .order('popularity_index', { ascending: true })
       .limit(20);
@@ -408,10 +412,10 @@ export const getPopularGamesWithTrainers = unstable_cache(async () => {
     console.error('getPopularGamesWithTrainers failed:', err);
     return [];
   }
-}, ['popular-games'], { revalidate: 86400 });
+}, ['popular-games'], { revalidate: 604800 });
 
 // 임의의 404 봇 스캔 slug가 Data Cache Write를 유발하지 않도록 unstable_cache를 사용하지 않습니다.
-// 정상 패처 페이지는 자체 24시간 ISR(revalidate = 86400)로 캐시됩니다.
+// 정상 패처 페이지는 자체 7일 ISR(revalidate = 604800)로 캐시됩니다.
 export async function getGameBySlug(slug: string) {
   if (!supabase) throw new Error('게임 DB가 설정되지 않았습니다.');
   try {
@@ -473,26 +477,26 @@ export const getRelatedGames = unstable_cache(async (gameId: number, limit = 6):
       const genresArray = currentGame.genres || [];
       const { data } = await supabase
         .from('games')
-        .select('*')
+        .select(PUBLIC_GAME_CARD_COLUMNS)
         .neq('id', gameId)
         .overlaps('genres', genresArray)
         .limit(candidateLimit);
         
-      if (data) relatedGames = data;
+      if (data) relatedGames = data as Game[];
     }
 
     if (relatedGames.length < candidateLimit) {
       const existingIds = new Set<number>([gameId, ...relatedGames.map((game) => game.id)]);
       const { data: popularGames } = await supabase
         .from('games')
-        .select('*')
+        .select(PUBLIC_GAME_CARD_COLUMNS)
         .neq('id', gameId)
         .eq('is_popular', true)
         .order('popularity_index', { ascending: true })
         .limit(candidateLimit);
         
       if (popularGames) {
-        const dedupedPopular = popularGames.filter((game) => !existingIds.has(game.id));
+        const dedupedPopular = (popularGames as Game[]).filter((game) => !existingIds.has(game.id));
         relatedGames = [...relatedGames, ...dedupedPopular].slice(0, candidateLimit);
       }
     }
@@ -502,7 +506,7 @@ export const getRelatedGames = unstable_cache(async (gameId: number, limit = 6):
     console.error('연관 게임 조회에 실패했습니다:', err);
     return [];
   }
-}, ['related-games'], { revalidate: 86400 });
+}, ['related-games'], { revalidate: 604800 });
 
 function parseVersion(version: string): number[] {
   const matches = [...version.matchAll(/v(\d+(?:\.\d+)*)/gi)];
@@ -543,7 +547,7 @@ export async function getTrainersForGame(gameId: number) {
       console.error('운영 트레이너 조회에 실패했습니다:', err);
       throw new Error('운영 트레이너 조회에 실패했습니다.', { cause: err });
     }
-  }, ['trainers-for-game', String(gameId)], { revalidate: 86400, tags: [tag] })();
+  }, ['trainers-for-game', String(gameId)], { revalidate: 604800, tags: [tag] })();
 }
 
 // 패처·바이너리 패치·옵션 표/요약·공개 매핑 API가 실제로 참조하는 컬럼만 조회해 RSC/Origin 전송량을 절감합니다.
@@ -601,7 +605,7 @@ async function loadMappingsForTrainers(trainerIds: number[], lang: string) {
 export function getMappingsForTrainers(trainerIds: number[], lang: string = 'ko') {
   return unstable_cache(loadMappingsForTrainers, ['mappings-for-trainers'], {
     tags: [...new Set(trainerIds.map((trainerId) => getPatcherMappingCacheTag(trainerId, lang)))],
-    revalidate: 86400,
+    revalidate: 604800,
   })(trainerIds, lang);
 }
 
@@ -652,6 +656,6 @@ async function loadLatestUnapprovedStatusesForTrainers(
 export function getLatestUnapprovedStatusesForTrainers(trainerIds: number[], lang: string = 'ko') {
   return unstable_cache(loadLatestUnapprovedStatusesForTrainers, ['unapproved-statuses'], {
     tags: [...new Set(trainerIds.map((trainerId) => getPatcherMappingCacheTag(trainerId, lang)))],
-    revalidate: 86400,
+    revalidate: 604800,
   })(trainerIds, lang);
 }

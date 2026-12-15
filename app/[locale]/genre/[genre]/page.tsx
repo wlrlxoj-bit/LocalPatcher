@@ -17,10 +17,11 @@ import {
   getGenreHubBySlug,
   getGenreHubSeoCopy,
 } from '@/lib/i18n/genres';
+import { toMinimalHubCardGame } from '@/lib/i18n/hubs';
 import { SITE_URL, localizedAlternates } from '@/lib/site';
 
-// 장르 허브 페이지는 24시간 ISR로 캐시하고, 기존 86400초 게임 목록 캐시를 재사용합니다.
-export const revalidate = 86400;
+// 장르 허브 페이지는 7일 ISR로 캐시하고, 기존 게임 목록 캐시를 재사용합니다.
+export const revalidate = 604800;
 
 export async function generateStaticParams() {
   const params: { locale: string; genre: string }[] = [];
@@ -106,7 +107,7 @@ export default async function GenreHubPage({ params }: GenreHubPageProps) {
   const copy = getGenreHubSeoCopy(hub, currentLocale);
   const pt = getPatcherDict(currentLocale);
 
-  // 기존 86400초 캐시된 getGamesWithTrainers()를 재사용해 새 Data Cache 키를 만들지 않습니다.
+  // 기존 캐시된 getGamesWithTrainers()를 재사용해 새 Data Cache 키를 만들지 않습니다.
   const gamesData = await getGamesWithTrainers();
   const eligibleSlugs = new Set(await getEligiblePatcherSlugsForListedGames(gamesData, currentLocale));
 
@@ -258,7 +259,7 @@ export default async function GenreHubPage({ params }: GenreHubPageProps) {
             return (
               <GameCard
                 key={game.id}
-                game={game}
+                game={toMinimalHubCardGame(game)}
                 trainerVersion={latestTrainer?.version_str ?? 'v1.0'}
                 optionCount={latestTrainer?.option_count ?? 0}
                 locale={currentLocale}

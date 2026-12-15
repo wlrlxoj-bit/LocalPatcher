@@ -89,12 +89,12 @@ export default async function LocaleLayout({
         )}
       </head>
       <body className="min-h-screen bg-slate-950 text-slate-100 font-sans antialiased selection:bg-cyan-500 selection:text-slate-950 flex flex-col justify-between">
-        {/* Google Analytics 4 */}
+        {/* Google Analytics 4: 빠른 이탈 방문자의 page_view 누락 및 (not set) 세션을 줄이기 위해 afterInteractive 사용 */}
         <Script
           src={`https://www.googletagmanager.com/gtag/js?id=${gaId}`}
-          strategy="lazyOnload"
+          strategy="afterInteractive"
         />
-        <Script id="google-analytics" strategy="lazyOnload">
+        <Script id="google-analytics" strategy="afterInteractive">
           {`
             window.dataLayer = window.dataLayer || [];
             function gtag(){dataLayer.push(arguments);}

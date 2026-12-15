@@ -34,8 +34,8 @@ import { getTrainerProvenance } from '@/lib/trainer-provenance';
 import PatcherVerificationProvenance from '@/components/PatcherVerificationProvenance';
 
 // 페이지 변경은 승인·자동화 이벤트가 정확한 경로만 무효화한다. 시간 기반 재생성은
-// 하루로 제한해 검색 크롤러/일반 방문이 ISR 쓰기를 급증시키지 않게 한다.
-export const revalidate = 86400;
+// 7일로 제한해 검색 크롤러/일반 방문이 ISR 쓰기를 급증시키지 않게 한다.
+export const revalidate = 604800;
 
 export async function generateStaticParams() {
   const eligibleSlugsByLocale = await Promise.all(

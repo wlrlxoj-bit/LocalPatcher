@@ -6,13 +6,13 @@ import test from 'node:test';
 const root = process.cwd();
 const read = (file) => readFile(path.join(root, file), 'utf8');
 
-test('패처 ISR은 하루 주기로 제한되고 실시간 Steam 접속자는 서버 HTML에 넣지 않는다', async () => {
+test('패처 ISR은 7일 주기로 제한되고 실시간 Steam 접속자는 서버 HTML에 넣지 않는다', async () => {
   const [page, playerCount, steam] = await Promise.all([
     read('app/[locale]/patcher/[game_slug]/page.tsx'),
     read('components/SteamPlayerCount.tsx'),
     read('lib/steam.ts'),
   ]);
-  assert.match(page, /export const revalidate = 86400/);
+  assert.match(page, /export const revalidate = 604800/);
   assert.doesNotMatch(page, /getSteamPlayerCount/);
   assert.match(playerCount, /^'use client';/);
   assert.match(playerCount, /\/api\/steam\/player-count\?appid=/);

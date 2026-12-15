@@ -58,11 +58,12 @@ test('1. genres.ts 레지스트리는 10개 표준 장르 허브를 slug·DB명�
   assert.ok(parsed.seoCopyLocales.every(Boolean), '5개 언어 모두 SEO 카피가 비어 있지 않아야 합니다.');
 });
 
-test('2. app/[locale]/genre/[genre]/page.tsx는 86400초 ISR·prefetch={false}·/en noindex·404 차단·JSON-LD를 준수한다', async () => {
+test('2. app/[locale]/genre/[genre]/page.tsx는 604800초 ISR·최소 카드 직렬화·prefetch={false}·/en noindex·404 차단·JSON-LD를 준수한다', async () => {
   const source = await read('app/[locale]/genre/[genre]/page.tsx');
 
-  // 24시간 ISR 및 40개 정적 파라미터 생성
-  assert.match(source, /export const revalidate = 86400;/);
+  // 7일 ISR 및 40개 정적 파라미터 생성
+  assert.match(source, /export const revalidate = 604800;/);
+  assert.match(source, /toMinimalHubCardGame\(game\)/);
   assert.match(source, /export async function generateStaticParams\(\)/);
   assert.match(source, /for \(const locale of AUTO_LOCALIZATION_LOCALES\)/);
   assert.match(source, /for \(const hub of GENRE_HUBS\)/);

@@ -18,8 +18,8 @@ import {
   toMinimalHubCardGame,
 } from '@/lib/i18n/hubs';
 
-// 인기 허브 페이지는 24시간 ISR로 캐시하며, 기존 86400초 게임 목록 캐시를 재사용합니다.
-export const revalidate = 86400;
+// 인기 허브 페이지는 3일 ISR로 캐시하며, 기존 게임 목록 캐시를 재사용합니다.
+export const revalidate = 259200;
 
 export async function generateStaticParams() {
   return AUTO_LOCALIZATION_LOCALES.map((locale) => ({ locale }));

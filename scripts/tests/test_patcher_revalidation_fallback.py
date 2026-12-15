@@ -344,7 +344,7 @@ class PatcherRevalidationFallbackTests(unittest.TestCase):
             )
 
         self.assertFalse(result)
-        revalidate_mock.assert_called_once_with(2052, db=db)
+        revalidate_mock.assert_called_once_with(2052, db=db, notify_indexnow=True)
         schedule_retry_mock.assert_called_once_with(
             db, 2052, "ja", "blocked", "VALIDATION_FAILED", 0,
         )
@@ -391,7 +391,7 @@ class PatcherRevalidationFallbackTests(unittest.TestCase):
 
                 self.assertEqual(result, expected_result)
                 if expected_revalidation:
-                    revalidate_mock.assert_called_once_with(2052, db=db)
+                    revalidate_mock.assert_called_once_with(2052, db=db, notify_indexnow=True)
                 else:
                     revalidate_mock.assert_not_called()
 
@@ -413,6 +413,43 @@ class PatcherRevalidationFallbackTests(unittest.TestCase):
 
         self.assertFalse(result)
         revalidate_mock.assert_not_called()
+
+    def test_newly_inserted_trainer_with_all_locales_failing_revalidates_without_indexnow(self):
+        def validate_all_fail(**_kwargs):
+            return types.SimpleNamespace(ok=False, issues=[], codes=["OPTION_MISMATCH"])
+
+        scope, db, revalidate_mock, _ = load_scraper_loop_scope(
+            validate_side_effect=validate_all_fail,
+        )
+
+        # 신규 트레이너 삽입 경로(기존 해시 미존재 -> trainers.insert 성공 -> 전 언어 검증 실패)를 모사한다.
+        def new_trainer_table(name):
+            query = mock.Mock()
+            for method in ("select", "eq", "update", "range"):
+                getattr(query, method).return_value = query
+            if name == "trainers":
+                query.execute.return_value = types.SimpleNamespace(data=[])
+                insert_query = mock.Mock()
+                insert_query.execute.return_value = types.SimpleNamespace(data=[{"id": 9999}])
+                query.insert.return_value = insert_query
+            else:
+                query.execute.return_value = types.SimpleNamespace(data=[])
+            return query
+
+        db.table.side_effect = new_trainer_table
+        scope["find_game_by_canonical_slug"] = mock.Mock(return_value={"id": 1})
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = scope["scrape_and_patch_trainer"](
+                {"link": "https://fixture.invalid/post", "title": "Fixture Trainer", "slug": "fixture"},
+                db,
+                languages=["ko", "ja"],
+                target_trainer_id=None,
+            )
+
+        self.assertFalse(result)
+        revalidate_mock.assert_called_once_with(9999, db=db, notify_indexnow=False)
 
     def test_reprocess_child_result_details_relays_only_strict_revalidation_markers(self):
         scope = load_reprocess_scope()

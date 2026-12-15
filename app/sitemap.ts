@@ -4,7 +4,8 @@ import { AUTO_LOCALIZATION_LOCALES, getPatcherSitemapSnapshotEntries } from '@/l
 import { GENRE_HUBS } from '@/lib/i18n/genres';
 import { PRIORITY_HUB_KINDS } from '@/lib/i18n/hubs';
 
-export const revalidate = 86400;
+// 사이트맵은 7일 시간 기반 ISR로 캐시하고, 스냅샷 갱신과 조합해 불필요한 쓰기를 줄입니다.
+export const revalidate = 604800;
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const locales = AUTO_LOCALIZATION_LOCALES;

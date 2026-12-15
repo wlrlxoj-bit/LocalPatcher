@@ -290,7 +290,7 @@ test('2. hubs.ts 정렬·중복 제거·상위 120 제한·최소 카드 필드 
   ]);
 });
 
-test('3. /popular·/latest 라우트와 PriorityHubSection은 86400 ISR·prefetch={false}·/en noindex·JSON-LD·캐시 재사용을 준수한다', async () => {
+test('3. /popular(3일)·/latest(2일) 라우트와 PriorityHubSection은 ISR·prefetch={false}·/en noindex·JSON-LD·캐시 재사용을 준수한다', async () => {
   const [popularSource, latestSource, sectionSource, supabaseSource] = await Promise.all([
     read('app/[locale]/popular/page.tsx'),
     read('app/[locale]/latest/page.tsx'),
@@ -298,11 +298,11 @@ test('3. /popular·/latest 라우트와 PriorityHubSection은 86400 ISR·prefetc
     read('lib/supabase.ts'),
   ]);
 
-  for (const [label, source] of [
-    ['popular/page.tsx', popularSource],
-    ['latest/page.tsx', latestSource],
+  for (const [label, source, expectedRevalidate] of [
+    ['popular/page.tsx', popularSource, 259200],
+    ['latest/page.tsx', latestSource, 172800],
   ]) {
-    assert.match(source, /export const revalidate = 86400;/, `${label} revalidate = 86400 누락`);
+    assert.match(source, new RegExp(`export const revalidate = ${expectedRevalidate};`), `${label} revalidate = ${expectedRevalidate} 누락`);
     assert.match(source, /export async function generateStaticParams\(\)/, `${label} generateStaticParams 누락`);
     assert.match(source, /AUTO_LOCALIZATION_LOCALES\.map\(\(locale\) => \(\{ locale \}\)\)/, `${label} 4개 색인 로케일 정적 파라미터 계약 누락`);
     assert.match(source, /getGamesWithTrainers\(\)/, `${label} 기존 목록 캐시 재사용 누락`);
