@@ -1,9 +1,10 @@
 name: FLiNG Trainer Auto-Scraper Pipeline
 
 on:
-  schedule:
-    # Runs every 3 hours
-    - cron: '0 */3 * * *'
+  # Parked / Frozen: 자동 스케줄 비활성화 (수동 workflow_dispatch만 유지)
+  # schedule:
+  #   # Runs every 3 hours
+  #   - cron: '0 */3 * * *'
   workflow_dispatch:
     inputs:
       target_url:

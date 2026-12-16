@@ -1,9 +1,10 @@
 name: "\U0001F527 Game Cover Image Maintenance"
 
 on:
-  schedule:
-    # 매 2일마다 UTC 03:00 (KST 12:00)에 자동 실행
-    - cron: '0 3 */2 * *'
+  # Parked / Frozen: 자동 스케줄 비활성화 (수동 workflow_dispatch만 유지)
+  # schedule:
+  #   # 매 2일마다 UTC 03:00 (KST 12:00)에 자동 실행
+  #   - cron: '0 3 */2 * *'
   workflow_dispatch:
     # GitHub Actions 탭에서 수동 실행 허용
 
