@@ -231,6 +231,51 @@ class ReprocessQueueSafetyTests(unittest.TestCase):
             {"check": False, "capture_output": True, "text": True, "timeout": 1740.0},
         ])
 
+    def test_main_passes_confirm_paid_only_for_openai_paid_provider(self):
+        """--provider openai_paid일 때만 하위 scraper 명령에 --confirm-paid를 전달한다."""
+        script = pathlib.Path(__file__).resolve().parents[1] / "reprocess_pending_translations.py"
+        module = ast.parse(script.read_text(encoding="utf-8"))
+        functions = [node for node in module.body if isinstance(node, ast.FunctionDef)]
+        for provider, expect_confirm in (("openai_paid", True), ("gemini", False), ("azure", False)):
+            with self.subTest(provider=provider):
+                commands = []
+                scope = {
+                    "argparse": argparse,
+                    "os": os,
+                    "subprocess": subprocess,
+                    "time": SimpleNamespace(monotonic=lambda: 0),
+                    "sys": sys,
+                    "__file__": str(script),
+                    "urlparse": urlparse,
+                    "TARGET_LOCALES": ("ko", "ja", "de", "es"),
+                    "create_client": lambda endpoint, key: object(),
+                }
+                exec(compile(ast.Module(body=functions, type_ignores=[]), str(script), "exec"), scope)
+                scope["claim_due_retry_targets"] = lambda db, limit: ([
+                    ("https://flingtrainer.com/a", 1, "es"),
+                ], [])
+
+                def fake_run(command, **kwargs):
+                    commands.append(command)
+                    return SimpleNamespace(returncode=0, stdout="[save-outcome] trainer=1 locale=es status=approved")
+
+                with mock.patch.dict(os.environ, {
+                    "NEXT_PUBLIC_SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_SERVICE_ROLE_KEY": "test-only",
+                }, clear=True), mock.patch.object(
+                    sys, "argv", ["reprocess_pending_translations.py", "--apply", "--provider", provider, "--limit", "1"]
+                ), mock.patch.object(subprocess, "run", side_effect=fake_run), mock.patch("builtins.print"):
+                    self.assertEqual(scope["main"](), 0)
+
+                self.assertEqual(len(commands), 1)
+                self.assertEqual("--confirm-paid" in commands[0], expect_confirm)
+                if expect_confirm:
+                    self.assertEqual(commands[0], [
+                        sys.executable, str(script.parent / "scraper.py"),
+                        "--provider", "openai_paid", "--confirm-paid",
+                        "--url", "https://flingtrainer.com/a", "--languages", "es", "--trainer-id", "1",
+                    ])
+
     def test_child_failures_preserve_unknown_or_terminal_queue_state_and_continue(self):
         """시간 초과·시작 실패는 큐를 덮어쓰지 않고 다음 claim을 한 번 처리한다."""
         script = TESTS_DIR.parent / "reprocess_pending_translations.py"

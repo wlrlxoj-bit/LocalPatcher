@@ -8,6 +8,7 @@ import re
 import types
 import unittest
 
+from test_source_block_extraction import pe_fixture
 from test_translation_pipeline_contracts import load_functions
 from test_translation_provider_failure_outcomes import provider_scope, Timeout
 from translation_validation import parse_options
@@ -79,7 +80,7 @@ def worker_fixture(*, translator_error=None, validation_ok=True):
         process_translation_block_de=translator, process_translation_block_es=translator,
         revalidate_patcher_after_automation=lambda trainer, db=None: revalidated.append((trainer, db is not None)),
     )
-    names = ["_slot_signature", "_all_offsets", "scan_option_blocks", "safe_code", "finish",
+    names = ["_slot_signature", "_slot_matches_candidate", "_all_offsets", "scan_option_blocks", "safe_code", "finish",
              "renew_lease", "lease_renewal_failed", "get_mappings", "preflight_slots",
              "conservative_recovery_batch_upper_bound", "scanner_slots_are_exact_superset",
              "identity_matches", "apply_prepared_batch", "prepare_missing_slot", "process_claim"]
@@ -190,6 +191,63 @@ class IntegrityClaimOutcomeTests(unittest.TestCase):
         self.assertEqual(db.calls[-1][0], "finish_translation_integrity_recovery_v2")
         self.assertEqual(db.calls[-1][1]["p_state"], "completed")
         self.assertIsNone(db.calls[-1][1]["p_failure_code"])
+
+    def test_leading_newline_trimmed_approved_slot_completes_recovery(self):
+        """실제 PE 스캐너가 선행 개행 포함 슬롯을 읽어도 정확히 일치하는 접미 승인 슬롯을 복구한다."""
+        body = "Num 1 - Health"
+        prefixed = "\n\n" + body
+        binary = bytes(pe_fixture(prefixed, extra=2))
+        safe_pe_ranges, = load_functions("scraper.py", ["_safe_pe_data_ranges"])
+        section = types.SimpleNamespace(PointerToRawData=100000, SizeOfRawData=16)
+        provider = provider_scope()
+        revalidated = []
+        scraper = types.SimpleNamespace(
+            TRANSLATION_PROVIDER="gemini", last_llm_provider=None,
+            _safe_pe_data_ranges=safe_pe_ranges,
+            is_official_fling_trainer_url=lambda url: url == "https://flingtrainer.com/fixture-trainer/",
+            parse_pe_binary=lambda _binary: section,
+            retry_failure_policy=provider["retry_failure_policy"],
+            process_translation_block=lambda text, _db, **_kw: text,
+            process_translation_block_ja=lambda text, _db, **_kw: text,
+            process_translation_block_de=lambda text, _db, **_kw: text,
+            process_translation_block_es=lambda text, _db, **_kw: text,
+            revalidate_patcher_after_automation=lambda trainer, db=None: revalidated.append((trainer, db is not None)),
+        )
+        names = ["_slot_signature", "_slot_matches_candidate", "_all_offsets", "scan_option_blocks", "safe_code", "finish",
+                 "renew_lease", "lease_renewal_failed", "get_mappings", "preflight_slots",
+                 "conservative_recovery_batch_upper_bound", "scanner_slots_are_exact_superset",
+                 "identity_matches", "apply_prepared_batch", "prepare_missing_slot", "process_claim"]
+        loaded = load_functions("recover_translation_integrity.py", names, {
+            "TARGET_LOCALES": ("ko", "ja", "de", "es"), "parse_options": parse_options,
+            "hashlib": hashlib, "scraper": scraper,
+            "extract_current_executable": lambda _url: (binary, None),
+            "validate_translation": lambda **_kwargs: types.SimpleNamespace(ok=True),
+        })
+        scan_blocks, process = loaded[3], loaded[-1]
+        scanned = scan_blocks(binary, section)
+        self.assertEqual(len(scanned), 1)
+        self.assertEqual(scanned[0]["original_text"], prefixed)
+        # DB 승인 슬롯은 스캐너 결과에서 선행 '\n\n'(UTF-16LE 4바이트)을 제거한 접미 슬롯이다.
+        claim = {
+            "trainer_id": 2683, "lease_token": "fixture-token", "option_count": 1,
+            "fling_url": "https://flingtrainer.com/fixture-trainer/",
+            "original_file_hash": hashlib.sha256(binary).hexdigest(), "original_file_size": len(binary),
+        }
+        rows = [{
+            "id": 1, "language_code": "ko",
+            "offset_dec": scanned[0]["offset_dec"] + 4,
+            "encoding": "UTF-16LE",
+            "max_char_len": len(body),
+            "original_text": body,
+            "translated_text": "Num 1 - 체력", "is_approved": True,
+            "translation_provider": "manual", "translation_status": "approved",
+        }]
+        db = FakeDb(rows)
+        with contextlib.redirect_stdout(io.StringIO()):
+            outcome = process(db, claim, "gemini")
+        self.assertEqual(outcome, "completed")
+        self.assertEqual(db.state, "completed")
+        self.assertEqual(revalidated, [(2683, True)])
 
     def test_incomplete_four_locale_coverage_still_blocks_with_option_coverage_incomplete(self):
         process, claim, base_rows, translated, _revalidated = worker_fixture()

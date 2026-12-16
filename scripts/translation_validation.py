@@ -9,7 +9,7 @@ import unicodedata
 from typing import Optional, Tuple
 
 FAILURE_TOKENS = (
-    "translation_error", "translation failed", "todo", "undefined", "번역 실패",
+    "translation_error", "translation failed", "undefined", "번역 실패",
 )
 AI_META_PATTERNS = (
     r"\bas an ai\b",
@@ -145,9 +145,16 @@ def option_text_is_publishable(text):
     return bool(shortcuts)
 
 
-def is_untranslated_option_label(source_label, translated_label):
-    """주석만 바뀐 옵션도 공개 표와 동일하게 미번역으로 판정한다."""
-    return normalize_option_label(source_label) == normalize_option_label(translated_label)
+def is_untranslated_option_label(source_label, translated_label, language_code=None):
+    """주석만 바뀐 옵션도 공개 표와 동일하게 미번역으로 판정하되 de/es 단일 동족어는 허용한다."""
+    if normalize_option_label(source_label) != normalize_option_label(translated_label):
+        return False
+    if language_code in {"de", "es"}:
+        visible = source_label.split("**", 1)[0].strip()
+        # 독일어·스페인어는 Karma, Honor 같은 단일 라틴 동족어를 원문 그대로 유지할 수 있다.
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9'./-]{0,18}", visible):
+            return False
+    return True
 
 
 def _safe_api_error_fields(exc):
@@ -213,7 +220,12 @@ def validate_translation(*, binary: bytes, expected_sha256: str, expected_size: 
         issues.append(ValidationIssue("EMPTY_TRANSLATION", "원문 또는 번역문이 비어 있음"))
 
     lowered = translated_text.casefold()
-    if any(token in lowered for token in FAILURE_TOKENS) or PLACEHOLDER_RE.search(translated_text):
+    # 스페인어 일반 단어("todo"/"todos") 오탐을 막기 위해 TODO 자리표시자만 대문자 단어 경계로 검사한다.
+    if (
+        any(token in lowered for token in FAILURE_TOKENS)
+        or re.search(r"\bTODO\b", translated_text)
+        or PLACEHOLDER_RE.search(translated_text)
+    ):
         issues.append(ValidationIssue("FAILURE_TOKEN", "실패 문구 또는 자리표시자 포함"))
     if any(re.search(pattern, translated_text, re.I) for pattern in AI_META_PATTERNS):
         issues.append(ValidationIssue("AI_META_TEXT", "AI 설명 문구 포함"))
@@ -271,7 +283,7 @@ def validate_translation(*, binary: bytes, expected_sha256: str, expected_size: 
                     f"옵션 {index + 1}의 단축키 접두부 또는 구분자가 원문과 다름",
                 ))
                 break
-            if is_untranslated_option_label(source[2], translated[2]):
+            if is_untranslated_option_label(source[2], translated[2], language_code=language_code):
                 issues.append(ValidationIssue(
                     "UNTRANSLATED_OPTION_LABEL",
                     f"옵션 {index + 1}의 이름이 원문과 동일",

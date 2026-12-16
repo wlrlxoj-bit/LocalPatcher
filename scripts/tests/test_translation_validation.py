@@ -12,6 +12,7 @@ from translation_validation import (
     ValidationResult,
     _log_save_error,
     is_option_candidate,
+    is_untranslated_option_label,
     parse_options,
     save_validated_draft,
     validate_translation,
@@ -165,6 +166,74 @@ class ValidationTests(unittest.TestCase):
 
     def test_out_of_range(self):
         self.assertIn("OFFSET_OUT_OF_RANGE", self.check(offset=1000).codes)
+
+    def test_spanish_todo_words_pass_while_uppercase_todo_placeholder_fails(self):
+        for translated_line in (
+            "Num 1 - Obtener Todos los Objetos",
+            "Num 1 - Bloqueo de Todo",
+        ):
+            with self.subTest(translated_line=translated_line):
+                result = self.check(
+                    original_text="Num 1 - Get All Items",
+                    translated_text=translated_line,
+                    language_code="es",
+                )
+                self.assertTrue(result.ok, result.codes)
+        for placeholder in ("Num 1 - TODO", "Num 1 - TODO: traducir", "Num 1 - [TODO]"):
+            with self.subTest(placeholder=placeholder):
+                result = self.check(
+                    original_text="Num 1 - Get All Items",
+                    translated_text=placeholder,
+                    language_code="es",
+                )
+                self.assertIn("FAILURE_TOKEN", result.codes)
+
+    def test_single_word_cognates_allowed_only_for_de_and_es(self):
+        for lang in ("de", "es"):
+            for cognate in ("Karma", "Honor"):
+                with self.subTest(lang=lang, cognate=cognate):
+                    self.assertFalse(is_untranslated_option_label(cognate, cognate, language_code=lang))
+            with self.subTest(lang=lang, phrase="Infinite Health"):
+                self.assertTrue(
+                    is_untranslated_option_label("Infinite Health", "Infinite Health", language_code=lang)
+                )
+        for lang in (None, "ko", "ja"):
+            with self.subTest(lang=lang):
+                self.assertTrue(is_untranslated_option_label("Karma", "Karma", language_code=lang))
+
+        es_valid = self.check(
+            original_text="Num 1 - Infinite Health\nNum 2 - Karma\nNum 3 - Honor",
+            translated_text="Num 1 - Salud Infinita\nNum 2 - Karma\nNum 3 - Honor",
+            option_count=3,
+            language_code="es",
+        )
+        # 3개 중 2개가 원문과 같으면 _same_source(>50%)가 차단한다. 번역 비율이 절반 이상이면 통과한다.
+        self.assertIn("SAME_AS_SOURCE", es_valid.codes)
+        self.assertNotIn("UNTRANSLATED_OPTION_LABEL", es_valid.codes)
+
+        es_ok = self.check(
+            original_text="Num 1 - Infinite Health\nNum 2 - Karma",
+            translated_text="Num 1 - Salud Infinita\nNum 2 - Karma",
+            option_count=2,
+            language_code="es",
+        )
+        self.assertTrue(es_ok.ok, es_ok.codes)
+
+        de_multi_fail = self.check(
+            original_text="Num 1 - Infinite Health\nNum 2 - God Mode",
+            translated_text="Num 1 - Unendliche Gesundheit\nNum 2 - God Mode",
+            option_count=2,
+            language_code="de",
+        )
+        self.assertIn("UNTRANSLATED_OPTION_LABEL", de_multi_fail.codes)
+
+        ko_cognate_fail = self.check(
+            original_text="Num 1 - Infinite Health\nNum 2 - Karma",
+            translated_text="Num 1 - 무한 체력\nNum 2 - Karma",
+            option_count=2,
+            language_code="ko",
+        )
+        self.assertIn("UNTRANSLATED_OPTION_LABEL", ko_cognate_fail.codes)
 
 
 class FakeDb:

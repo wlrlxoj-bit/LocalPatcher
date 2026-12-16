@@ -245,6 +245,45 @@ class GeminiFallbackContracts(unittest.TestCase):
         self.assertIn('OPENAI_AUTOMATION_FALLBACK_ENABLED", "true"', scraper)
         self.assertNotIn("res.text[:500]", scraper)
 
+    def test_llm_fallback_allows_de_es_single_word_cognates_but_rejects_ko_ja_and_phrases(self):
+        translator = load_function("_translate_via_llm_with_fallback", {
+            "retry_failure_policy": lambda _exc: ("blocked", "TRANSLATION_PERMANENT", 0),
+            "_chunk_translation_items": lambda lines: [lines],
+            "_build_llm_prompt": lambda *_args: "prompt",
+            "print": lambda *_args: None,
+            "last_llm_provider": None,
+        })
+        for language, expected in (
+            ("Spanish", ["Salud Infinita", "Karma", "Honor"]),
+            ("German", ["Unendliche Gesundheit", "Karma", "Honor"]),
+        ):
+            with self.subTest(language=language):
+                result = translator(
+                    ["Infinite Health", "Karma", "Honor"],
+                    language,
+                    expected[0],
+                    [("Gemini", lambda _lines, _prompt, _temp, out=expected: list(out))],
+                )
+                self.assertEqual(result, expected)
+
+        for language, sample in (("Korean", "무한 체력"), ("Japanese", "無限体力")):
+            with self.subTest(rejected_language=language):
+                with self.assertRaisesRegex(RuntimeError, "TRANSLATION_PERMANENT"):
+                    translator(
+                        ["Infinite Health", "Karma"],
+                        language,
+                        sample,
+                        [("Gemini", lambda lines, _prompt, _temp, s=sample: [s if item == "Infinite Health" else item for item in lines])],
+                    )
+
+        with self.assertRaisesRegex(RuntimeError, "TRANSLATION_PERMANENT"):
+            translator(
+                ["Infinite Health", "God Mode"],
+                "Spanish",
+                "Salud Infinita",
+                [("Gemini", lambda lines, _prompt, _temp: ["Salud Infinita" if item == "Infinite Health" else item for item in lines])],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
