@@ -27,11 +27,12 @@ def _slot_signature(slot):
     )
 
 
-def _all_offsets(data, needle, step=1):
+def _all_offsets(data, needle, step=1, start=0, end=None):
     """겹치는 바이트 후보도 빠뜨리지 않고 반환한다."""
-    offset = 0
-    while True:
-        found = data.find(needle, offset)
+    offset = start
+    limit = len(data) if end is None else end
+    while offset < limit:
+        found = data.find(needle, offset, limit)
         if found < 0:
             return
         yield found
@@ -41,8 +42,12 @@ def _all_offsets(data, needle, step=1):
 def scan_option_blocks(binary, text_section):
     """PE의 비실행 영역에서 완결된 ASCII/UTF-16LE 옵션 버퍼만 읽어 반환한다.
 
-    기존 승인 원문과의 정확 비교 전에만 사용하는 읽기 전용 스캐너다. 경계가
-    불명확하거나 `.text`와 한 바이트라도 겹치는 후보는 결과에 넣지 않는다.
+    기존 승인 원문과의 정확 비교 전에만 사용하는 읽기 전용 스캐너다. 실제 PE는
+    ``scraper._safe_pe_data_ranges``의 비실행 데이터 섹션에서 단일 NUL 경계로
+    최대 64KiB까지 읽어 ``scraper.scan_cheat_string_offset``과 일치시킨다.
+    PE 헤더가 없는 합성 바이트 테스트 입력에서는 ``[text_start, text_end)`` 밖을
+    단일 NUL 또는 ``\\n\\n`` 구분자로 읽는다. 경계가 불명확하거나 ``.text``와
+    한 바이트라도 겹치는 후보는 결과에 넣지 않는다.
     """
     if not isinstance(binary, (bytes, bytearray)) or text_section is None:
         return ()
@@ -54,66 +59,98 @@ def scan_option_blocks(binary, text_section):
     if text_start < 0 or text_end < text_start:
         return ()
 
+    # 유효한 PE 헤더가 있으면 비실행 초기화 데이터 섹션만 스캔한다.
+    safe_pe_ranges_fn = getattr(globals().get("scraper"), "_safe_pe_data_ranges", None)
+    has_pe_header = False
+    if len(binary) >= 64 and binary[:2] == b"MZ":
+        pe_offset = int.from_bytes(binary[60:64], "little")
+        has_pe_header = (
+            64 <= pe_offset <= len(binary) - 4
+            and binary[pe_offset:pe_offset + 4] == b"PE\x00\x00"
+        )
+    pe_ranges = safe_pe_ranges_fn(binary) if callable(safe_pe_ranges_fn) else []
+    if has_pe_header and callable(safe_pe_ranges_fn) and not pe_ranges:
+        return ()
+    use_pe_ranges = bool(pe_ranges)
+    scan_ranges = pe_ranges if use_pe_ranges else [(0, len(binary))]
+
     # FLiNG의 기존 단일 스캐너와 같은 hotkey anchor를 쓰되, 모든 후보를 검사한다.
     formats = (
-        ("ASCII", b"Num 1", b"\n\n", b"\x00\x00", 1, "ascii"),
-        ("UTF-16LE", b"N\x00u\x00m\x00 \x001\x00", b"\n\x00\n\x00", b"\x00\x00\x00\x00", 2, "utf-16-le"),
+        ("ASCII", b"Num 1", b"\n\n", b"\x00", 1, "ascii"),
+        ("UTF-16LE", b"N\x00u\x00m\x00 \x001\x00", b"\n\x00\n\x00", b"\x00\x00", 2, "utf-16-le"),
     )
+    max_block_bytes = 65536
     candidates = {}
     for encoding, marker, separator, terminator, unit, codec in formats:
-        for marker_offset in _all_offsets(binary, marker, unit):
-            # UTF-16LE의 코드 유닛·구분자·슬롯은 파일 절대 오프셋 기준으로도 짝수여야 한다.
-            # 우연히 홀수 위치에서 일치한 바이트열은 절대 슬롯으로 해석하지 않는다.
-            if encoding == "UTF-16LE" and marker_offset % 2:
-                continue
-            lower_bound = max(0, marker_offset - 1000)
-            separator_offset = binary.rfind(separator, lower_bound, marker_offset)
-            if separator_offset < 0:
-                continue
-            start = separator_offset + len(separator)
-            # separator 끝이 첫 hotkey의 시작점과 정확히 맞는 정상 block을 허용한다.
-            if (encoding == "UTF-16LE" and (separator_offset % 2 or start % 2)) or start > marker_offset or (marker_offset - start) % unit:
-                continue
-            upper_bound = min(len(binary), marker_offset + 8000)
-            # UTF-16LE의 마지막 문자 상위 바이트(\x00)와 뒤의 널 종료자는 연속된
-            # 0 바이트가 된다. 단순 ``find``는 그 문자 내부에서 시작하는 4-byte
-            # terminator를 먼저 찾을 수 있으므로, 슬롯 시작과 같은 code-unit 경계의
-            # 종료자만 선택한다.
-            end = binary.find(terminator, marker_offset, upper_bound)
-            while end >= 0 and (end % unit or (end - start) % unit):
-                end = binary.find(terminator, end + 1, upper_bound)
-            if end < 0 or end <= start:
-                continue
-            capacity = end - start
-            if capacity <= 0 or capacity > 8000 or start + capacity > len(binary):
-                continue
-            # 슬롯 전체가 실행 코드와 분리돼야 한다. 시작점만 보는 것은 안전하지 않다.
-            if max(start, text_start) < min(start + capacity, text_end):
-                continue
-            raw = bytes(binary[start:end])
-            if (encoding == "ASCII" and b"\x00" in raw) or len(raw) % unit:
-                continue
-            try:
-                original_text = raw.decode(codec, errors="strict")
-            except UnicodeDecodeError:
-                continue
-            parsed = parse_options(original_text)
-            if not parsed or not any(prefix.strip().casefold().startswith("num 1") for prefix, _delimiter, _label in parsed):
-                continue
-            slot = {
-                "offset_dec": start,
-                "encoding": encoding,
-                "max_char_len": capacity // unit,
-                "original_text": original_text,
-            }
-            signature = _slot_signature(slot)
-            range_key = (start, start + capacity)
-            prior = candidates.get(range_key)
-            # 같은 블록에서 Num 1이 여러 번 보여도 동일 signature 한 개만 남긴다.
-            # 같은 범위에서 서로 다른 해석은 모호하므로 전체 scan을 실패 처리한다.
-            if prior is not None and _slot_signature(prior) != signature:
-                return ()
-            candidates[range_key] = slot
+        sep_len = len(separator)
+        for section_start, section_end in scan_ranges:
+            for marker_offset in _all_offsets(binary, marker, unit, section_start, section_end):
+                # UTF-16LE의 코드 유닛·구분자·슬롯은 파일 절대 오프셋 기준으로도 짝수여야 한다.
+                # 우연히 홀수 위치에서 일치한 바이트열은 절대 슬롯으로 해석하지 않는다.
+                if encoding == "UTF-16LE" and marker_offset % 2:
+                    continue
+                minimum = max(section_start, marker_offset - max_block_bytes)
+                if use_pe_ranges:
+                    # 실제 PE에서는 scan_cheat_string_offset과 동일하게 선행 단일 NUL
+                    # 또는 섹션 시작점까지 역탐색한다.
+                    start = marker_offset
+                    while start - unit >= minimum and binary[start - unit:start] != terminator:
+                        start -= unit
+                    if start != section_start and (start - unit < minimum or binary[start - unit:start] != terminator):
+                        continue
+                else:
+                    # 합성 비-PE 바이트 픽스처는 선행 단일 NUL 또는 \n\n 구분자를 허용한다.
+                    pos = marker_offset
+                    start = -1
+                    while pos >= minimum:
+                        if pos - sep_len >= minimum and binary[pos - sep_len:pos] == separator:
+                            start = pos
+                            break
+                        if pos - unit >= minimum and binary[pos - unit:pos] == terminator:
+                            start = pos
+                            break
+                        pos -= unit
+                    if start < 0:
+                        continue
+                if (encoding == "UTF-16LE" and start % 2) or start > marker_offset or (marker_offset - start) % unit:
+                    continue
+                # 코드 유닛 단위로 단일 NUL 종료자를 탐색해 UTF-16LE 상위 0바이트 오인식을 막는다.
+                end = marker_offset
+                limit = min(section_end, start + max_block_bytes + unit)
+                while end + unit <= limit and binary[end:end + unit] != terminator:
+                    end += unit
+                if end + unit > limit or binary[end:end + unit] != terminator or end <= start:
+                    continue
+                capacity = end - start
+                if capacity <= 0 or capacity > max_block_bytes or start + capacity > len(binary):
+                    continue
+                # 슬롯 전체가 실행 코드와 분리돼야 한다. 시작점만 보는 것은 안전하지 않다.
+                if max(start, text_start) < min(start + capacity, text_end):
+                    continue
+                raw = bytes(binary[start:end])
+                if (encoding == "ASCII" and b"\x00" in raw) or len(raw) % unit:
+                    continue
+                try:
+                    original_text = raw.decode(codec, errors="strict")
+                except UnicodeDecodeError:
+                    continue
+                parsed = parse_options(original_text)
+                if not parsed or not any(prefix.strip().casefold().startswith("num 1") for prefix, _delimiter, _label in parsed):
+                    continue
+                slot = {
+                    "offset_dec": start,
+                    "encoding": encoding,
+                    "max_char_len": capacity // unit,
+                    "original_text": original_text,
+                }
+                signature = _slot_signature(slot)
+                range_key = (start, start + capacity)
+                prior = candidates.get(range_key)
+                # 같은 블록에서 Num 1이 여러 번 보여도 동일 signature 한 개만 남긴다.
+                # 같은 범위에서 서로 다른 해석은 모호하므로 전체 scan을 실패 처리한다.
+                if prior is not None and _slot_signature(prior) != signature:
+                    return ()
+                candidates[range_key] = slot
 
     ordered_ranges = sorted(candidates)
     previous_end = -1
@@ -190,7 +227,7 @@ def preflight_slots(rows, option_count):
         source_by_offset[signature[0]] = signature
     # content-eligibility와 같은 실제 옵션 라벨 누적 기준이다. 분할된 offset은 합산한다.
     coverage = {locale: sum(len(parse_options(str(row.get("original_text") or ""))) for row in approved if row.get("language_code") == locale) for locale in TARGET_LOCALES}
-    if all(count >= option_count for count in coverage.values()):
+    if isinstance(option_count, int) and option_count > 0 and all(count >= option_count for count in coverage.values()):
         return {}, (), None
     targets = {}
     for row in rows:
@@ -364,10 +401,29 @@ def process_claim(db, claim, provider):
         return finish(db, claim, "blocked", "TARGET_SLOT_CONFLICT")
     if batch_upper_bound > 64:
         return finish(db, claim, "blocked", "RECOVERY_BATCH_TOO_LARGE")
-    source_slots, plan, problem = preflight_slots(rows, claim.get('option_count'))
+    option_count = claim.get("option_count")
+    source_slots, plan, problem = preflight_slots(rows, option_count)
     if problem:
         return finish(db, claim, "blocked", problem)
     if not plan:
+        # 4개 언어 모두 승인된 비어 있지 않은 번역 매핑으로 option_count를 충족하면
+        # 이미 복구가 완료된 상태이므로 blocked 대신 completed로 마감한다.
+        if (
+            isinstance(option_count, int)
+            and option_count > 0
+            and all(
+                sum(
+                    len(parse_options(str(row.get("original_text") or "")))
+                    for row in rows
+                    if row.get("is_approved") is True
+                    and row.get("language_code") == locale
+                    and str(row.get("original_text") or "").strip()
+                    and str(row.get("translated_text") or "").strip()
+                ) >= option_count
+                for locale in TARGET_LOCALES
+            )
+        ):
+            return finish(db, claim, "completed", None)
         return finish(db, claim, "blocked", "OPTION_COVERAGE_INCOMPLETE")
     # 위의 보수적 상한 이후에도 실제 plan을 다시 확인한다. 이중 검사는
     # DB snapshot 해석 변경으로 RPC 한도를 넘겨 번역 비용을 낭비하지 않게 한다.
@@ -447,8 +503,8 @@ def main():
     parser.add_argument("--limit", type=int, default=1)
     parser.add_argument("--provider", choices=("gemini", "azure", "openai_paid"), default="gemini")
     args = parser.parse_args()
-    if not args.apply or not 1 <= args.limit <= 1:
-        parser.error("무결성 복구는 --apply --limit 1로만 실행합니다")
+    if not args.apply or not 1 <= args.limit <= 10:
+        parser.error("무결성 복구는 --apply와 --limit 1~10 범위로만 실행합니다")
     endpoint, key = os.getenv("NEXT_PUBLIC_SUPABASE_URL"), os.getenv("SUPABASE_SERVICE_ROLE_KEY")
     if not endpoint or not key:
         print("[INTEGRITY_QUEUE_UNAVAILABLE]")

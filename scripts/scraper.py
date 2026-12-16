@@ -386,9 +386,11 @@ You are a professional game localization expert.
 Translate the following game trainer cheat options into natural, standard {language} used by gamers.
 
 CRITICAL RULES:
-1. KEEP the exact hotkey prefix (e.g. "Num 1 -", "Ctrl+Num 1 -", "Alt+Num 1 -") unchanged.
-2. Translate only the description label and any note texts (e.g. Translate "Infinite HP" to "{example_translation}").
-3. Return strictly one JSON object. Every input key ("line_0", "line_1", etc.) must occur exactly once in the output and map to its translated string. Do not add, omit, rename, or reorder keys.
+1. KEEP the exact hotkey prefix (e.g. "Num 1 -", "Ctrl+Num 1 -", "Alt+Num 1 -") unchanged if present.
+2. Translate EVERY description label and any note texts into {language} (e.g. Translate "Infinite HP" to "{example_translation}"). NEVER leave any option label identical to the English source text — even for short game terms, loanwords, or cognates in German/Spanish, always localize the wording into {language} (for example, append or localize the descriptive noun or translate idioms cleanly).
+3. Keep each translation concise and within the original line length whenever possible so it fits fixed-length binary buffers without truncation.
+4. Preserve "**" note separators if present, and never leave the main label before "**" untranslated.
+5. Return strictly one JSON object. Every input key ("line_0", "line_1", etc.) must occur exactly once in the output and map to its translated string. Do not add, omit, rename, or reorder keys.
 
 Input to translate:
 {json.dumps(lines_object, ensure_ascii=False, indent=2)}
@@ -435,7 +437,11 @@ def _call_gemini(lines_to_translate, prompt, _temperature):
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"}
     }
-    res = requests.post(url, json=payload, timeout=15)
+    res = requests.post(url, json=payload, timeout=45)
+    if res.status_code in (403, 429):
+        raise TranslationQuotaError(
+            reason_code="PROVIDER_HTTP_QUOTA", status_code=res.status_code,
+        )
     if res.status_code != 200:
         raise TranslationProviderError(res.status_code)
     try:
@@ -459,7 +465,7 @@ def _call_openai(lines_to_translate, prompt, temperature):
         "temperature": temperature,
         "response_format": {"type": "json_object"}
     }
-    res = requests.post("https://api.openai.com/v1/chat/completions", headers=headers, json=payload, timeout=30)
+    res = requests.post("https://api.openai.com/v1/chat/completions", headers=headers, json=payload, timeout=45)
     if res.status_code in (403, 429):
         raise TranslationQuotaError(
             reason_code="PROVIDER_HTTP_QUOTA", status_code=res.status_code,
@@ -554,17 +560,49 @@ def _translate_via_llm_with_fallback(lines_to_translate, language, example_trans
             )
         return translated
 
+    def _invalid_indices(sources, targets):
+        return [
+            idx for idx, (source, target) in enumerate(zip(sources, targets))
+            if not isinstance(target, str)
+            or not target.strip()
+            or not is_valid_option_label(target)
+            or is_untranslated_option_label(source, target)
+        ]
+
     last_error = None
-    prompt = _build_llm_prompt(lines_to_translate, language, example_translation)
-    for provider_name, provider in providers:
+    correction_hint = ""
+    for provider_idx, (provider_name, provider) in enumerate(providers):
         try:
+            prompt = (
+                _build_llm_prompt(lines_to_translate, language, example_translation, correction_hint)
+                if correction_hint
+                else _build_llm_prompt(lines_to_translate, language, example_translation)
+            )
             result = provider(lines_to_translate, prompt, 0.7)
-            if len(result) != len(lines_to_translate) or any(
-                not isinstance(target, str) or not target.strip()
-                or not is_valid_option_label(target)
-                or is_untranslated_option_label(source, target)
-                for source, target in zip(lines_to_translate, result)
-            ):
+            if len(result) != len(lines_to_translate):
+                raise ValueError("번역 결과의 옵션 이름이 원문과 동일하거나 응답 수가 다름")
+            bad_indices = _invalid_indices(lines_to_translate, result)
+            # 일부 줄만 미번역·형식 오류로 실패한 경우(또는 마지막 공급자) 전체 40줄을
+            # 바로 영구 실패 처리하지 않고 문제 줄만 한 번 집중 재번역한다.
+            if bad_indices and (len(bad_indices) < len(lines_to_translate) or provider_idx == len(providers) - 1):
+                retry_lines = [lines_to_translate[idx] for idx in bad_indices]
+                retry_extra = (
+                    f"\nIMPORTANT CORRECTION: The previous translation left these items identical to English or invalid. "
+                    f"Translate EVERY item below into distinct, concise {language} text (never copy English verbatim)."
+                )
+                retry_prompt = _build_llm_prompt(retry_lines, language, example_translation, retry_extra)
+                retry_result = provider(retry_lines, retry_prompt, 0.3)
+                if len(retry_result) == len(retry_lines):
+                    patched = list(result)
+                    for idx, replacement in zip(bad_indices, retry_result):
+                        patched[idx] = replacement
+                    result = patched
+                    bad_indices = _invalid_indices(lines_to_translate, result)
+            if bad_indices:
+                correction_hint = (
+                    f"\nIMPORTANT CORRECTION: Ensure EVERY option label is translated into distinct, concise {language} "
+                    f"text (never leave any label identical to English or empty)."
+                )
                 raise ValueError("번역 결과의 옵션 이름이 원문과 동일하거나 응답 수가 다름")
             last_llm_provider = provider_name
             return result
@@ -656,6 +694,57 @@ def translate_via_llm_es(lines_to_translate, prefer_openai_fallback=False):
     providers = translation_providers(prefer_openai_fallback)
     return _translate_via_llm_with_fallback(lines_to_translate, "Spanish", "Salud Infinita", providers)
 
+def _utf16_code_units(text: str) -> int:
+    """UTF-16LE 바이너리 슬롯과 동일한 코드 유닛 수를 반환한다."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _truncate_utf16_units(text: str, max_units: int) -> str:
+    """UTF-16 코드 유닛 상한을 넘지 않도록 문자 경계에서 안전하게 자른다."""
+    if max_units <= 0:
+        return ""
+    if _utf16_code_units(text) <= max_units:
+        return text
+    out = []
+    used = 0
+    for ch in text:
+        units = _utf16_code_units(ch)
+        if used + units > max_units:
+            break
+        out.append(ch)
+        used += units
+    return "".join(out)
+
+
+def _fit_translated_line(original_line: str, translated_line: str, prefix: str = "") -> str:
+    """단축키 접두부를 보존한 채 UTF-16LE 코드 유닛 길이로 번역 줄을 맞춘다."""
+    orig_units = _utf16_code_units(original_line)
+    if not prefix:
+        fitted = _truncate_utf16_units(translated_line, orig_units)
+        pad = orig_units - _utf16_code_units(fitted)
+        return fitted + (" " * pad) if pad > 0 else fitted
+
+    prefix_units = _utf16_code_units(prefix)
+    label_budget = orig_units - prefix_units
+    raw_label = translated_line[len(prefix):] if translated_line.startswith(prefix) else translated_line
+    cleaned_label = raw_label.strip()
+    if label_budget <= 0:
+        # 단축키 접두부는 어떤 경우에도 잘라내지 않는다.
+        return prefix + cleaned_label
+    if _utf16_code_units(cleaned_label) > label_budget:
+        # 주석(**)이 붙어 넘칠 때는 본문 라벨을 우선 보존해 빈 라벨이나 주석-only 라벨을 막는다.
+        main_label = cleaned_label.split("**", 1)[0].strip()
+        candidate = main_label if main_label else cleaned_label
+        fitted_label = _truncate_utf16_units(candidate, label_budget).rstrip()
+        if not fitted_label:
+            fitted_label = _truncate_utf16_units(cleaned_label, label_budget).rstrip()
+    else:
+        fitted_label = cleaned_label
+    fitted = prefix + fitted_label
+    pad = orig_units - _utf16_code_units(fitted)
+    return fitted + (" " * pad) if pad > 0 else fitted
+
+
 def process_translation_block_de(text: str, db: Client, prefer_openai_fallback=False) -> str:
     lines = text.split("\n")
     dict_results = []
@@ -678,18 +767,14 @@ def process_translation_block_de(text: str, db: Client, prefer_openai_fallback=F
         if not line or line.strip() == "":
             translated_lines.append(line)
             continue
-        orig_len = len(line)
+        parts = _split_option_for_translation(line)
         trans_line = dict_results[idx]
         if trans_line is None:
-            parts = _split_option_for_translation(line)
+            if parts is None or llm_index >= len(llm_results):
+                raise RuntimeError("번역 결과와 옵션 줄의 대응 관계가 손상됨")
             trans_line = parts[0] + llm_results[llm_index]
             llm_index += 1
-            
-        if len(trans_line) < orig_len:
-            trans_line += " " * (orig_len - len(trans_line))
-        elif len(trans_line) > orig_len:
-            trans_line = trans_line[:orig_len]
-        translated_lines.append(trans_line)
+        translated_lines.append(_fit_translated_line(line, trans_line, prefix=parts[0] if parts else ""))
     return "\n".join(translated_lines)
 
 def process_translation_block_es(text: str, db: Client, prefer_openai_fallback=False) -> str:
@@ -714,18 +799,14 @@ def process_translation_block_es(text: str, db: Client, prefer_openai_fallback=F
         if not line or line.strip() == "":
             translated_lines.append(line)
             continue
-        orig_len = len(line)
+        parts = _split_option_for_translation(line)
         trans_line = dict_results[idx]
         if trans_line is None:
-            parts = _split_option_for_translation(line)
+            if parts is None or llm_index >= len(llm_results):
+                raise RuntimeError("번역 결과와 옵션 줄의 대응 관계가 손상됨")
             trans_line = parts[0] + llm_results[llm_index]
             llm_index += 1
-            
-        if len(trans_line) < orig_len:
-            trans_line += " " * (orig_len - len(trans_line))
-        elif len(trans_line) > orig_len:
-            trans_line = trans_line[:orig_len]
-        translated_lines.append(trans_line)
+        translated_lines.append(_fit_translated_line(line, trans_line, prefix=parts[0] if parts else ""))
     return "\n".join(translated_lines)
 
 def translate_line(line: str):
@@ -802,26 +883,17 @@ def process_translation_block(text: str, db: Client, prefer_openai_fallback=Fals
             translated_lines.append(line)
             continue
             
-        orig_len = len(line)
-        
+        parts = _split_option_for_translation(line)
         # Get translation from first pass or fallback to LLM / original
         trans_line = dict_results[idx]
         if trans_line is None:
             # 인덱스 기반 결과이므로 같은 영문 줄도 서로 다른 위치로 보존한다.
-            parts = _split_option_for_translation(line)
             if parts is None or llm_index >= len(llm_results):
                 raise RuntimeError("번역 결과와 옵션 줄의 대응 관계가 손상됨")
             trans_line = parts[0] + llm_results[llm_index]
             llm_index += 1
 
-        # Apply Space Padding to synchronize string length in bytes/chars
-        if len(trans_line) < orig_len:
-            trans_line += " " * (orig_len - len(trans_line))
-        elif len(trans_line) > orig_len:
-            # Safely truncate to prevent adjacent memory override (Buffer Overflow protection)
-            trans_line = trans_line[:orig_len]
-            
-        translated_lines.append(trans_line)
+        translated_lines.append(_fit_translated_line(line, trans_line, prefix=parts[0] if parts else ""))
         
     return "\n".join(translated_lines)
 
@@ -944,22 +1016,15 @@ def process_translation_block_ja(text: str, db: Client, prefer_openai_fallback=F
             translated_lines.append(line)
             continue
             
-        orig_len = len(line)
-        
+        parts = _split_option_for_translation(line)
         trans_line = dict_results[idx]
         if trans_line is None:
-            parts = _split_option_for_translation(line)
             if parts is None or llm_index >= len(llm_results):
                 raise RuntimeError("번역 결과와 옵션 줄의 대응 관계가 손상됨")
             trans_line = parts[0] + llm_results[llm_index]
             llm_index += 1
 
-        if len(trans_line) < orig_len:
-            trans_line += " " * (orig_len - len(trans_line))
-        elif len(trans_line) > orig_len:
-            trans_line = trans_line[:orig_len]
-            
-        translated_lines.append(trans_line)
+        translated_lines.append(_fit_translated_line(line, trans_line, prefix=parts[0] if parts else ""))
         
     return "\n".join(translated_lines)
 

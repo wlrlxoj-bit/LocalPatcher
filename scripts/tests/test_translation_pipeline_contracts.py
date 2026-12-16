@@ -150,6 +150,63 @@ class TranslationChunkTests(unittest.TestCase):
                     ["무한 체력"],
                 )
 
+    def test_partial_untranslated_subset_retries_only_bad_lines_before_fallback(self):
+        import json
+        translate, = load_functions(
+            "scraper.py",
+            ["_translate_via_llm_with_fallback"],
+            {
+                "_chunk_translation_items": lambda lines: [lines],
+                "_build_llm_prompt": lambda *args: "prompt",
+                "is_untranslated_option_label": is_untranslated_option_label,
+                "retry_failure_policy": lambda exc: ("blocked", "INVALID_TRANSLATION", 0),
+                "TranslationQuotaError": type("TranslationQuotaError", (RuntimeError,), {}),
+                "TranslationProviderError": type("TranslationProviderError", (RuntimeError,), {}),
+                "requests": type("Requests", (), {"Timeout": TimeoutError, "ConnectionError": ConnectionError}),
+                "json": json,
+            },
+        )
+        gemini_calls = []
+        fallback_calls = []
+
+        def gemini(lines, _prompt, _temp):
+            gemini_calls.append(list(lines))
+            if len(gemini_calls) == 1:
+                return ["Unendliche Gesundheit", "Super Speed", "Unendliche Ausdauer"]
+            return ["Super-Geschwindigkeit"]
+
+        def fallback(lines, _prompt, _temp):
+            fallback_calls.append(list(lines))
+            return ["fallback"] * len(lines)
+
+        result = translate(
+            ["Infinite Health", "Super Speed", "Infinite Stamina"],
+            "German",
+            "Unendliche Gesundheit",
+            [("Gemini", gemini), ("OpenAI Paid Fallback", fallback)],
+        )
+        self.assertEqual(result, ["Unendliche Gesundheit", "Super-Geschwindigkeit", "Unendliche Ausdauer"])
+        self.assertEqual(gemini_calls, [["Infinite Health", "Super Speed", "Infinite Stamina"], ["Super Speed"]])
+        self.assertEqual(fallback_calls, [])
+
+    def test_fit_translated_line_preserves_hotkey_prefix_and_utf16_units(self):
+        utf16_units, _truncate, fit_line = load_functions(
+            "scraper.py",
+            ["_utf16_code_units", "_truncate_utf16_units", "_fit_translated_line"],
+        )
+        # 선행 공백과 긴 주석이 있어도 단축키 접두부(Num 1 - )와 본문 라벨이 보존돼야 한다.
+        original = "Num 1 - Infinite Health **Note"
+        fitted = fit_line(original, "Num 1 -    Unendliche Gesundheit **Langer Hinweis", prefix="Num 1 - ")
+        self.assertTrue(fitted.startswith("Num 1 - "))
+        self.assertEqual(utf16_units(fitted), utf16_units(original))
+        self.assertEqual(fitted.strip(), "Num 1 - Unendliche Gesundheit")
+        # 비-BMP 문자(UTF-16 2코드유닛)가 섞여도 슬롯 용량을 넘기지 않는다.
+        short_orig = "Num 1 - HP"
+        fitted_surrogate = fit_line(short_orig, "Num 1 - 😀체력", prefix="Num 1 - ")
+        self.assertTrue(fitted_surrogate.startswith("Num 1 - "))
+        self.assertLessEqual(utf16_units(fitted_surrogate), utf16_units(short_orig))
+        self.assertTrue(fitted_surrogate[len("Num 1 - "):].strip())
+
     def test_dictionary_rejects_unchanged_label_with_translated_note(self):
         saver, = load_functions(
             "scraper.py", ["save_new_translations_to_dictionary"],

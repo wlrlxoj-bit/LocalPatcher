@@ -113,7 +113,7 @@ class IntegrityWorkflowScopeTests(unittest.TestCase):
         self.assertIn("!cancelled()", self.expression)
 
     def test_worker_bound_concurrency_and_upstream_failure_reporting_are_preserved(self):
-        self.assertIn("run: python scripts/recover_translation_integrity.py --apply --provider gemini --limit 1", self.job)
+        self.assertIn("run: python scripts/recover_translation_integrity.py --apply --provider gemini --limit 3", self.job)
         self.assertIn("group: translation-integrity-recovery-production", self.job)
         self.assertIn("cancel-in-progress: false", self.job)
         self.assertIn("group: fling-trainer-scraper-production", self.workflow)
