@@ -21,7 +21,7 @@ const OPTION_LABEL_PATTERN = new RegExp(
   'gim',
 );
 
-type TrainerRow = { id: number; game_id: number; option_count: number; version_str: string };
+type TrainerRow = { id: number; game_id: number; option_count: number; version_str: string; created_at?: string | null };
 type GameIdentity = { id: number; slug: string };
 type MappingRow = {
   trainer_id: number;
@@ -143,7 +143,7 @@ async function loadEligibilityData(gameIds: number[]): Promise<EligibilityData> 
 
   const { data: trainerRows, error: trainerError } = await supabase
     .from('trainers')
-    .select('id,game_id,option_count,version_str')
+    .select('id,game_id,option_count,version_str,created_at')
     .in('game_id', allGames.map((game) => game.id));
   if (trainerError || !trainerRows) throw trainerError || new Error('최신 트레이너를 조회하지 못했습니다.');
   const trainers = trainerRows as TrainerRow[];
@@ -292,7 +292,7 @@ export async function getEligiblePatcherSlugsByLocale(locales: readonly string[]
         await client.from('games').select('id,slug,title_en').order('id').range(from, to)
       ),
       readAllPages<TrainerRow>(async (from, to) =>
-        await client.from('trainers').select('id,game_id,option_count,version_str').order('id').range(from, to)
+        await client.from('trainers').select('id,game_id,option_count,version_str,created_at').order('id').range(from, to)
       ),
     ]);
     return await getEligibleSlugsByLocaleFromRows(games, trainers, validLocales);
@@ -369,7 +369,7 @@ export async function getPatcherSitemapSnapshotEntries(locales: readonly string[
  * 목록이 불완전하거나 매핑 조회가 실패하면 빈 목록을 반환해 기존 fail-closed 정책을 지킵니다.
  */
 export async function getEligiblePatcherSlugsForListedGames(
-  games: Array<{ id: number; slug: string; title_en: string; trainers?: Array<{ id: number; version_str: string; option_count: number }> }>,
+  games: Array<{ id: number; slug: string; title_en: string; trainers?: Array<{ id: number; version_str: string; option_count: number; created_at?: string | null }> }>,
   locale: string,
 ): Promise<string[]> {
   if (!isAutoLocalizationLocale(locale)) return [];

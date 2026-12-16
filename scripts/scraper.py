@@ -82,6 +82,17 @@ FLING_POST_SITEMAP_URL = "https://flingtrainer.com/post-sitemap.xml"
 last_llm_provider = None
 last_fling_request_at = 0.0
 fling_retry_sleep_used_seconds = 0
+# 실행 단위 Gemini quota 회로차단기: 첫 403/429 quota 소진 후 후속 청크에서
+# 불필요한 Gemini 재호출을 건너뛰고 OpenAI 보조 경로로 직행한다.
+_GEMINI_QUOTA_EXHAUSTED_IN_RUN = False
+_GEMINI_QUOTA_CIRCUIT_LOGGED = False
+
+
+def reset_gemini_quota_circuit_breaker():
+    """실행 단위 Gemini quota 회로차단기 상태를 초기화한다."""
+    global _GEMINI_QUOTA_EXHAUSTED_IN_RUN, _GEMINI_QUOTA_CIRCUIT_LOGGED
+    _GEMINI_QUOTA_EXHAUSTED_IN_RUN = False
+    _GEMINI_QUOTA_CIRCUIT_LOGGED = False
 
 class TranslationQuotaError(RuntimeError):
     """민감한 외부 세부정보 없이 고정 quota 사유와 선택적 HTTP 상태를 보존한다."""
@@ -389,7 +400,7 @@ CRITICAL RULES:
 1. KEEP the exact hotkey prefix (e.g. "Num 1 -", "Ctrl+Num 1 -", "Alt+Num 1 -") unchanged if present.
 2. Translate EVERY description label and any note texts into {language} (e.g. Translate "Infinite HP" to "{example_translation}"). NEVER leave any option label identical to the English source text — even for short game terms, loanwords, or cognates in German/Spanish, always localize the wording into {language} (for example, append or localize the descriptive noun or translate idioms cleanly).
 3. Keep each translation concise and within the original line length whenever possible so it fits fixed-length binary buffers without truncation.
-4. Preserve "**" note separators if present, and never leave the main label before "**" untranslated.
+4. Preserve "**" note separators and any literal "\\n" escape sequences (keep them as literal backslash + n characters, never emit actual line breaks) if present, and never leave the main label before "**" untranslated.
 5. Return strictly one JSON object. Every input key ("line_0", "line_1", etc.) must occur exactly once in the output and map to its translated string. Do not add, omit, rename, or reorder keys.
 
 Input to translate:
@@ -542,9 +553,18 @@ def _chunk_translation_items(items, max_items=25, max_chars=5000):
     return chunks
 
 
+def _normalize_literal_newlines_for_source(source: str, translated: str) -> str:
+    """원문이 리터럴 \\n 이스케이프만 포함할 때 번역문의 실제 개행을 리터럴 \\n으로 복원한다."""
+    if not isinstance(source, str) or not isinstance(translated, str):
+        return translated
+    if "\\n" in source and "\n" not in source and "\r" not in source:
+        return translated.replace("\r\n", "\\n").replace("\r", "\\n").replace("\n", "\\n")
+    return translated
+
+
 def _translate_via_llm_with_fallback(lines_to_translate, language, example_translation, providers):
     """기본 번역기 1회 후 실패할 때만 보조 번역기 1회를 실행한다."""
-    global last_llm_provider
+    global last_llm_provider, _GEMINI_QUOTA_EXHAUSTED_IN_RUN, _GEMINI_QUOTA_CIRCUIT_LOGGED
     if not lines_to_translate:
         return []
     if not providers:
@@ -567,6 +587,19 @@ def _translate_via_llm_with_fallback(lines_to_translate, language, example_trans
         "Spanish": "es",
     }.get(language)
 
+    normalizer = globals().get("_normalize_literal_newlines_for_source")
+    if not callable(normalizer):
+        def normalizer(source, translated):
+            if (
+                isinstance(source, str)
+                and isinstance(translated, str)
+                and "\\n" in source
+                and "\n" not in source
+                and "\r" not in source
+            ):
+                return translated.replace("\r\n", "\\n").replace("\r", "\\n").replace("\n", "\\n")
+            return translated
+
     def _invalid_indices(sources, targets):
         return [
             idx for idx, (source, target) in enumerate(zip(sources, targets))
@@ -576,9 +609,19 @@ def _translate_via_llm_with_fallback(lines_to_translate, language, example_trans
             or is_untranslated_option_label(source, target, language_code=lang_code)
         ]
 
+    has_openai_fallback = any(name == "OpenAI Paid Fallback" for name, _ in providers)
     last_error = None
     correction_hint = ""
     for provider_idx, (provider_name, provider) in enumerate(providers):
+        if (
+            provider_name == "Gemini"
+            and globals().get("_GEMINI_QUOTA_EXHAUSTED_IN_RUN", False)
+            and has_openai_fallback
+        ):
+            if not globals().get("_GEMINI_QUOTA_CIRCUIT_LOGGED", False):
+                _GEMINI_QUOTA_CIRCUIT_LOGGED = True
+                print("[GEMINI_QUOTA_CIRCUIT_OPEN]")
+            continue
         try:
             prompt = (
                 _build_llm_prompt(lines_to_translate, language, example_translation, correction_hint)
@@ -588,6 +631,7 @@ def _translate_via_llm_with_fallback(lines_to_translate, language, example_trans
             result = provider(lines_to_translate, prompt, 0.7)
             if len(result) != len(lines_to_translate):
                 raise ValueError("번역 결과의 옵션 이름이 원문과 동일하거나 응답 수가 다름")
+            result = [normalizer(src, dst) for src, dst in zip(lines_to_translate, result)]
             bad_indices = _invalid_indices(lines_to_translate, result)
             # 일부 줄만 미번역·형식 오류로 실패한 경우(또는 마지막 공급자) 전체 40줄을
             # 바로 영구 실패 처리하지 않고 문제 줄만 한 번 집중 재번역한다.
@@ -600,6 +644,7 @@ def _translate_via_llm_with_fallback(lines_to_translate, language, example_trans
                 retry_prompt = _build_llm_prompt(retry_lines, language, example_translation, retry_extra)
                 retry_result = provider(retry_lines, retry_prompt, 0.3)
                 if len(retry_result) == len(retry_lines):
+                    retry_result = [normalizer(src, dst) for src, dst in zip(retry_lines, retry_result)]
                     patched = list(result)
                     for idx, replacement in zip(bad_indices, retry_result):
                         patched[idx] = replacement
@@ -630,10 +675,12 @@ def _translate_via_llm_with_fallback(lines_to_translate, language, example_trans
             detail = f" quota_reason={quota_reason}" if quota_reason else ""
             print(f"[TRANSLATION_PROVIDER_FAILED] provider={provider_code} code={failure_code}{detail} status={status or 0}")
             if isinstance(exc, TranslationQuotaError):
-                # Gemini 공급자 quota는 GPT 보조 번역을 시도하고, 다른 공급자의
-                # quota는 중단하여 기존 재시도 큐의 대기 정책으로 처리한다.
+                # Gemini 공급자 quota는 실행 단위 회로차단기를 열고 GPT 보조 번역을 시도한다.
+                # 다른 공급자의 quota는 중단하여 기존 재시도 큐의 대기 정책으로 처리한다.
                 # 외부 응답 내용은 로그에 기록하지 않는다.
-                if provider_name != "Gemini":
+                if provider_name == "Gemini":
+                    _GEMINI_QUOTA_EXHAUSTED_IN_RUN = True
+                else:
                     raise
             last_error = exc
 
@@ -653,19 +700,52 @@ def _split_option_for_translation(line):
     return prefix + delimiter, label
 
 
-def source_block_completeness(original_text: str, option_count: int, diagnostic=None):
+def reconcile_option_count(parsed_count: int, option_count: int, db_option_count=None):
+    """FLiNG 제목 표기(Plus N)와 실제 EXE 파싱 옵션 수 차이를 안전 범위 내에서 보정한다.
+
+    실제 옵션이 표기보다 적으면(절단·부분 읽기) 엄격히 거절하고,
+    표기보다 1~2개 많거나 기존 DB 트레이너의 option_count와 정확히 일치할 때만 허용한다.
+    """
+    if type(parsed_count) is not int or type(option_count) is not int:
+        return None
+    if option_count <= 0 or parsed_count <= 0:
+        return None
+    if parsed_count == option_count:
+        return option_count
+    if parsed_count > option_count and parsed_count - option_count <= 2:
+        return parsed_count
+    if type(db_option_count) is int and db_option_count > 0 and parsed_count == db_option_count:
+        return parsed_count
+    return None
+
+
+def source_block_completeness(original_text: str, option_count: int, diagnostic=None, db_option_count=None):
     """단일 패치 슬롯에 표기된 전체 옵션이 있고 후보 파싱 누락이 없는지 검사한다."""
     parsed_count = len(parse_options(original_text))
     has_unparsed = any(
         is_option_candidate(line) and parse_option_line(line) is None
         for line in original_text.replace('\r\n', '\n').split('\n')
     )
-    complete = (option_count > 0 and parsed_count == option_count and not has_unparsed
+    reconciler = globals().get("reconcile_option_count")
+    if callable(reconciler):
+        reconciled_count = reconciler(parsed_count, option_count, db_option_count)
+    else:
+        reconciled_count = (
+            parsed_count
+            if type(option_count) is int and option_count > 0 and parsed_count > 0 and (
+                parsed_count == option_count
+                or (parsed_count > option_count and parsed_count - option_count <= 2)
+                or (type(db_option_count) is int and db_option_count > 0 and parsed_count == db_option_count)
+            )
+            else None
+        )
+    count_acceptable = reconciled_count is not None
+    complete = (option_count > 0 and count_acceptable and not has_unparsed
                 and option_text_is_publishable(original_text))
     if diagnostic is not None and not complete:
         # 중첩 실패는 기대 수량 미확정, 수량 차이, 파싱 누락, 품질 순으로 보고한다.
         reason = ("EXPECTED_COUNT_UNKNOWN" if option_count <= 0 else
-                  "COUNT_MISMATCH" if parsed_count != option_count else
+                  "COUNT_MISMATCH" if not count_acceptable else
                   "UNPARSED_OPTION" if has_unparsed else "SOURCE_QUALITY_FAILED")
         diagnostic.update(
             reason=reason,
@@ -1830,7 +1910,7 @@ def scrape_and_patch_trainer(
                 print(f"[BINARY_INSPECTED] size_bytes={original_file_size}")
                 
                 # Check if trainer version already exists in DB
-                trainer_res = db.table('trainers').select('id,game_id').eq('original_file_hash', original_file_hash).execute()
+                trainer_res = db.table('trainers').select('id,game_id,option_count').eq('original_file_hash', original_file_hash).execute()
                 # 재시도는 claim한 원본 바이너리만 처리한다. 미등록/다른 해시는 신규
                 # trainer 등록이나 번역 API 호출로 넘어가지 않고 다른 다운로드를 찾는다.
                 if target_trainer_id is not None and not any(
@@ -1849,9 +1929,11 @@ def scrape_and_patch_trainer(
                 approved_locales = set()
                 manual_review_locales = set()
                 effective_force = force
+                existing_db_option_count = None
                 if matched_trainer_rows:
                     trainer_id = matched_trainer_rows[0]['id']
                     game_id = matched_trainer_rows[0]['game_id']
+                    existing_db_option_count = matched_trainer_rows[0].get('option_count')
                     # 해시가 같은 기존 trainer라도 FLiNG 게시물 URL은 최신으로 보관한다.
                     db.table('games').update({'fling_url': post['link']}).eq('id', game_id).execute()
                     # 재시도 큐는 (trainer, 언어) 단위다. 같은 FLiNG 게시물의 다른
@@ -1935,8 +2017,14 @@ def scrape_and_patch_trainer(
                 final_version_str, option_count = parse_trainer_version(download_text)
                 clean_orig_text = mapping_details['original_text'].replace('\x00', '').replace('\u0000', '')
                 source_diagnostic = {}
-                source_complete, source_count = source_block_completeness(
-                    clean_orig_text, option_count, source_diagnostic,
+                source_complete, source_count = (
+                    source_block_completeness(
+                        clean_orig_text, option_count, source_diagnostic, existing_db_option_count,
+                    )
+                    if existing_db_option_count is not None
+                    else source_block_completeness(
+                        clean_orig_text, option_count, source_diagnostic,
+                    )
                 )
                 # 현재 스캐너는 단일 블록만 패치한다. 전체 옵션이 이 슬롯에 없으면
                 # DB 초안이나 유료 번역 호출 전에 보류한다.
@@ -1954,6 +2042,13 @@ def scrape_and_patch_trainer(
                     if outcome_reporter:
                         outcome_reporter("blocked", "SOURCE_OPTION_INCOMPLETE")
                     continue
+
+                effective_option_count = option_count
+                if source_count > 0 and source_count != option_count:
+                    effective_option_count = source_count
+                    print(
+                        f"[OPTION_COUNT_RECONCILED] page_expected={option_count} actual={effective_option_count}"
+                    )
                 
                 trainer_inserted = False
                 if trainer_id is None:
@@ -1984,7 +2079,7 @@ def scrape_and_patch_trainer(
                         game_id = insert_game.data[0]['id']
                     insert_trainer = db.table('trainers').insert({
                         'game_id': game_id, 'version_str': final_version_str,
-                        'option_count': option_count, 'original_file_hash': original_file_hash,
+                        'option_count': effective_option_count, 'original_file_hash': original_file_hash,
                         'original_file_size': original_file_size, 'is_packed': False
                     }).execute()
                     if not insert_trainer.data:
@@ -2049,9 +2144,9 @@ def scrape_and_patch_trainer(
                             expected_size=original_file_size, text_section=(text_start, text_end),
                             offset=mapping_details['offset_dec'], max_char_len=mapping_details['max_char_len'],
                             encoding=mapping_details['encoding'], original_text=clean_orig_text,
-                            translated_text=mapping['translated_text'], option_count=option_count,
+                            translated_text=mapping['translated_text'], option_count=effective_option_count,
                             language_code=language_code,
-                            expected_complete_block_count=option_count,
+                            expected_complete_block_count=effective_option_count,
                         )
                         if validation.ok or any(issue.structural for issue in validation.issues):
                             break

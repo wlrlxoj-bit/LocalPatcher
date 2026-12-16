@@ -12,7 +12,7 @@ FIX_MIGRATION = ROOT / "supabase" / "migrations" / "202612160002_fix_integrity_c
 class PruneSupersededQueuesSqlContracts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sql = MIGRATION.read_text(encoding="utf-8").casefold()
+        cls.sql = MIGRATION.read_text(encoding="utf-8").replace("\r\n", "\n").casefold()
 
     def test_transaction_boundary_schema_reload_and_mapping_immutability(self):
         self.assertLess(self.sql.index("begin;"), self.sql.index("create or replace function"))
@@ -78,7 +78,7 @@ class IntegrityClaimAndMissingLocaleEnqueueSqlContracts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.raw_bytes = FIX_MIGRATION.read_bytes()
-        cls.sql = cls.raw_bytes.decode("utf-8").casefold()
+        cls.sql = cls.raw_bytes.decode("utf-8").replace("\r\n", "\n").casefold()
 
     def test_utf8_no_bom_transaction_boundary_and_source_table_immutability(self):
         self.assertFalse(self.raw_bytes.startswith(b"\xef\xbb\xbf"))

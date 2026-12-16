@@ -133,6 +133,7 @@ jobs:
         GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         GEMINI_MODEL: gemini-2.5-flash
         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        OPENAI_AUTOMATION_FALLBACK_ENABLED: "true"
         PATCHER_REVALIDATE_URL: https://localpatcher.com/api/internal/revalidate-patcher
         PATCHER_REVALIDATE_SECRET: ${{ secrets.PATCHER_REVALIDATE_SECRET }}
       run: |
@@ -173,6 +174,7 @@ jobs:
         GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         GEMINI_MODEL: gemini-2.5-flash
         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        OPENAI_AUTOMATION_FALLBACK_ENABLED: "true"
         PATCHER_REVALIDATE_URL: https://localpatcher.com/api/internal/revalidate-patcher
         PATCHER_REVALIDATE_SECRET: ${{ secrets.PATCHER_REVALIDATE_SECRET }}
         RETRY_ONLY: ${{ github.event.inputs.retry_only }}
@@ -220,6 +222,7 @@ jobs:
         GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         GEMINI_MODEL: gemini-2.5-flash
         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        OPENAI_AUTOMATION_FALLBACK_ENABLED: "true"
         PATCHER_REVALIDATE_URL: https://localpatcher.com/api/internal/revalidate-patcher
         PATCHER_REVALIDATE_SECRET: ${{ secrets.PATCHER_REVALIDATE_SECRET }}
       run: python scripts/recover_translation_integrity.py --apply --provider gemini --limit 3
