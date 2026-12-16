@@ -405,11 +405,16 @@ def main():
             os.path.join(os.path.dirname(__file__), "scraper.py"),
             "--provider",
             args.provider,
+        ]
+        # 유료 OpenAI 재처리 실행 시 하위 scraper의 명시적 확인 플래그를 함께 전달한다.
+        if args.provider == "openai_paid":
+            command.append("--confirm-paid")
+        command.extend([
             "--url",
             target,
             "--languages",
             locale,
-        ]
+        ])
         if trainer_id is not None:
             command.extend(["--trainer-id", str(trainer_id)])
         try:

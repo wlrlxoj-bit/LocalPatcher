@@ -135,7 +135,8 @@ def scan_option_blocks(binary, text_section):
                 except UnicodeDecodeError:
                     continue
                 parsed = parse_options(original_text)
-                if not parsed or not any(prefix.strip().casefold().startswith("num 1") for prefix, _delimiter, _label in parsed):
+                # Ctrl+Num 1처럼 수식 키가 붙은 첫 옵션 블록도 허용한다.
+                if not parsed or not any("num 1" in prefix.strip().casefold() for prefix, _delimiter, _label in parsed):
                     continue
                 slot = {
                     "offset_dec": start,
@@ -292,11 +293,41 @@ def conservative_recovery_batch_upper_bound(rows):
     return missing
 
 
+def _slot_matches_candidate(source_slot, candidate_slot):
+    """승인 슬롯이 스캐너 후보와 정확히 같거나 선행 개행만 제거한 접미부인지 판정한다."""
+    if source_slot == candidate_slot:
+        return True
+    src_offset, src_encoding, src_len, src_text = source_slot
+    cand_offset, cand_encoding, cand_len, cand_text = candidate_slot
+    if (
+        src_encoding != cand_encoding
+        or not isinstance(src_offset, int)
+        or not isinstance(cand_offset, int)
+        or not isinstance(src_len, int)
+        or not isinstance(cand_len, int)
+        or not isinstance(src_text, str)
+        or not isinstance(cand_text, str)
+        or cand_offset >= src_offset
+    ):
+        return False
+    unit = 2 if src_encoding == "UTF-16LE" else 1
+    offset_diff = src_offset - cand_offset
+    if offset_diff % unit != 0:
+        return False
+    lead_chars = offset_diff // unit
+    if src_len + lead_chars != cand_len or len(cand_text) < lead_chars:
+        return False
+    return cand_text[:lead_chars].strip("\r\n") == "" and cand_text[lead_chars:] == src_text
+
+
 def scanner_slots_are_exact_superset(existing_slots, scanner_slots):
-    """모든 승인 source tuple은 스캐너 결과에 정확히 한 번 있어야 한다."""
+    """모든 승인 source tuple은 스캐너 결과에 정확히 한 번 일치해야 한다."""
     if len(set(scanner_slots)) != len(scanner_slots):
         return False
-    return all(sum(slot == existing for slot in scanner_slots) == 1 for existing in existing_slots)
+    return all(
+        sum(_slot_matches_candidate(existing, slot) for slot in scanner_slots) == 1
+        for existing in existing_slots
+    )
 
 
 def extract_current_executable(source_url):
@@ -446,7 +477,7 @@ def process_claim(db, claim, provider):
     # 하나라도 빠지거나 다르면 부분 생성 없이 종료한다.
     if not scanner_slots_are_exact_superset(tuple(source_slots.values()), scanner_slots):
         return finish(db, claim, "blocked", "APPROVED_SLOT_CONFLICT")
-    if not all(sum(source == candidate for candidate in scanner_slots) == 1 for _locale, source in plan):
+    if not all(sum(_slot_matches_candidate(source, candidate) for candidate in scanner_slots) == 1 for _locale, source in plan):
         return finish(db, claim, "blocked", "SOURCE_SLOT_NOT_FOUND")
     text_section = (section.PointerToRawData, section.PointerToRawData + section.SizeOfRawData)
     # 모든 번역을 먼저 메모리에서 검증한다. 한 슬롯이라도 실패하면 해당 claim은

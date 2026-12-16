@@ -560,13 +560,20 @@ def _translate_via_llm_with_fallback(lines_to_translate, language, example_trans
             )
         return translated
 
+    lang_code = {
+        "Korean": "ko",
+        "Japanese": "ja",
+        "German": "de",
+        "Spanish": "es",
+    }.get(language)
+
     def _invalid_indices(sources, targets):
         return [
             idx for idx, (source, target) in enumerate(zip(sources, targets))
             if not isinstance(target, str)
             or not target.strip()
             or not is_valid_option_label(target)
-            or is_untranslated_option_label(source, target)
+            or is_untranslated_option_label(source, target, language_code=lang_code)
         ]
 
     last_error = None

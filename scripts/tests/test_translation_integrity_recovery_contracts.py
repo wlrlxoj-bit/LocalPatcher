@@ -75,7 +75,10 @@ class IntegrityWorkerContracts(unittest.TestCase):
         self.assertEqual(plan, ())
 
     def test_single_block_scanner_refuses_multi_source_partial_write(self):
-        checker, = load_functions('recover_translation_integrity.py', ['scanner_slots_are_exact_superset'])
+        _matcher, checker = load_functions(
+            'recover_translation_integrity.py',
+            ['_slot_matches_candidate', 'scanner_slots_are_exact_superset'],
+        )
         first = (100, 'ASCII', 20, 'Num 1 - HP')
         second = (200, 'ASCII', 20, 'Num 2 - MP')
         self.assertFalse(checker([first, second], [first]))

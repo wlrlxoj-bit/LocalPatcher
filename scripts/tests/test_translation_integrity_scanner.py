@@ -65,12 +65,57 @@ class TranslationIntegrityScannerTests(unittest.TestCase):
         self.assertEqual(scan(blob, Section(start=5, size=4)), ())
 
     def test_exact_source_matching_rejects_duplicate_or_missing_slots(self):
-        checker, = load_functions('recover_translation_integrity.py', ['scanner_slots_are_exact_superset'])
+        _matcher, checker = load_functions(
+            'recover_translation_integrity.py',
+            ['_slot_matches_candidate', 'scanner_slots_are_exact_superset'],
+        )
         first = (10, 'ASCII', 12, 'Num 1 - HP')
         second = (40, 'ASCII', 12, 'Num 1 - MP')
         self.assertTrue(checker([first, second], [first, second]))
         self.assertFalse(checker([first, second], [first]))
         self.assertFalse(checker([first], [first, first]))
+
+    def test_ctrl_num_1_block_is_scanned_in_ascii_and_utf16le(self):
+        scan = scanner()
+        ascii_text = 'Ctrl+Num 1 - Infinite Money\nCtrl+Num 2 - Instant Build'
+        utf16_text = 'Ctrl+Num 1 - Infinite Health\nCtrl+Num 2 - Max Happiness'
+        blob = (
+            b'X\n\n' + ascii_text.encode('ascii') + b'\0\0'
+            + b'PAD'
+            + b'\n\0\n\0' + utf16_text.encode('utf-16-le') + b'\0\0\0\0'
+        )
+        slots = scan(blob, Section())
+        self.assertEqual(len(slots), 2)
+        self.assertEqual([slot['encoding'] for slot in slots], ['ASCII', 'UTF-16LE'])
+        self.assertEqual([slot['original_text'] for slot in slots], [ascii_text, utf16_text])
+
+    def test_exact_superset_accepts_leading_newline_trimmed_subslot_and_rejects_invalid_prefixes(self):
+        _matcher, checker = load_functions(
+            'recover_translation_integrity.py',
+            ['_slot_matches_candidate', 'scanner_slots_are_exact_superset'],
+        )
+        body = 'Num 1 - Infinite Health\nNum 2 - Infinite Shield'
+        # 실제 no-mans-sky(2683) 사례와 동일한 UTF-16LE 선행 \n\n 제거 접미 슬롯
+        db_slot = (1042996, 'UTF-16LE', len(body), body)
+        scanned_slot = (1042992, 'UTF-16LE', len(body) + 2, '\n\n' + body)
+        self.assertTrue(checker([db_slot], [scanned_slot]))
+
+        # ASCII \r\n 선행 개행도 정확히 일치할 때만 허용한다.
+        ascii_db = (102, 'ASCII', len(body), body)
+        ascii_scanned = (100, 'ASCII', len(body) + 2, '\r\n' + body)
+        self.assertTrue(checker([ascii_db], [ascii_scanned]))
+
+        # 공백·임의 문자열 접두, 잘못된 오프셋/홀수 바이트 차이, 길이 불일치는 모두 거부한다.
+        for bad_candidate in (
+            (1042992, 'UTF-16LE', len(body) + 2, '  ' + body),
+            (1042992, 'UTF-16LE', len(body) + 2, 'XX' + body),
+            (1042993, 'UTF-16LE', len(body) + 2, '\n\n' + body),
+            (1042990, 'UTF-16LE', len(body) + 2, '\n\n' + body),
+            (1042992, 'UTF-16LE', len(body) + 3, '\n\n' + body),
+            (1043000, 'UTF-16LE', len(body), body),
+        ):
+            with self.subTest(bad_candidate=bad_candidate[:3]):
+                self.assertFalse(checker([db_slot], [bad_candidate]))
 
     def test_matches_single_nul_pe_blocks_up_to_64kib_like_scraper(self):
         # 50개 이상 옵션으로 8,000바이트를 넘는 단일 NUL 종료 PE 블록이 scraper와
