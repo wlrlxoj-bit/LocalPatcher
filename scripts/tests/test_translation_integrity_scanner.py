@@ -2,12 +2,14 @@
 
 import pathlib
 import sys
+import types
 import unittest
 
 TESTS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
+from test_source_block_extraction import pe_fixture
 from test_translation_pipeline_contracts import load_functions
-from translation_validation import parse_options
+from translation_validation import option_text_is_publishable, parse_options
 
 
 class Section:
@@ -16,11 +18,15 @@ class Section:
         self.SizeOfRawData = size
 
 
-def scanner():
+def scanner(*, with_pe_ranges=False):
+    namespace = {'parse_options': parse_options}
+    if with_pe_ranges:
+        safe_pe_ranges, = load_functions('scraper.py', ['_safe_pe_data_ranges'])
+        namespace['scraper'] = types.SimpleNamespace(_safe_pe_data_ranges=safe_pe_ranges)
     _offsets, _signature, blocks = load_functions(
         'recover_translation_integrity.py',
         ['_all_offsets', '_slot_signature', 'scan_option_blocks'],
-        {'parse_options': parse_options},
+        namespace,
     )
     return blocks
 
@@ -65,6 +71,33 @@ class TranslationIntegrityScannerTests(unittest.TestCase):
         self.assertTrue(checker([first, second], [first, second]))
         self.assertFalse(checker([first, second], [first]))
         self.assertFalse(checker([first], [first, first]))
+
+    def test_matches_single_nul_pe_blocks_up_to_64kib_like_scraper(self):
+        # 50개 이상 옵션으로 8,000바이트를 넘는 단일 NUL 종료 PE 블록이 scraper와
+        # 동일한 (offset_dec, encoding, max_char_len, original_text)로 스캔돼야 한다.
+        keys = [f"Num {n}" for n in range(10)] + [f"Ctrl+F{n}" for n in range(1, 21)] + [f"Shift+F{n}" for n in range(1, 21)]
+        text = "\n".join(f"{key} - Option {index} " + "x" * 90 for index, key in enumerate(keys))
+        self.assertGreater(len(text.encode('utf-16-le')), 8000)
+        pe_bytes = bytes(pe_fixture(text, extra=2))
+        safe_ranges, scraper_scan = load_functions(
+            'scraper.py',
+            ['_safe_pe_data_ranges', 'scan_cheat_string_offset'],
+            {'option_text_is_publishable': option_text_is_publishable},
+        )
+        expected = scraper_scan(pe_bytes)
+        self.assertIsNotNone(expected)
+        slots = scanner(with_pe_ranges=True)(pe_bytes, Section(start=100000, size=16))
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(slots[0], expected)
+        # 실행 가능 플래그만 가진 PE 섹션은 안전하게 거부해야 한다.
+        exec_pe = bytes(pe_fixture('Num 1 - Infinite Health', flags=0x60000060))
+        self.assertEqual(scanner(with_pe_ranges=True)(exec_pe, Section(start=100000, size=16)), ())
+        # PE 헤더가 없는 합성 바이트에서도 선행 NUL + 단일 NUL 종료 블록을 읽는다.
+        raw_single_nul = b'\x00\x00' + 'Num 1 - Health\nNum 2 - Mana'.encode('utf-16-le') + b'\x00\x00'
+        synthetic_slots = scanner()(raw_single_nul, Section())
+        self.assertEqual(len(synthetic_slots), 1)
+        self.assertEqual(synthetic_slots[0]['offset_dec'], 2)
+        self.assertEqual(synthetic_slots[0]['encoding'], 'UTF-16LE')
 
 
 if __name__ == '__main__':

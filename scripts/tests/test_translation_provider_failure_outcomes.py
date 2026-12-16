@@ -42,7 +42,7 @@ def provider_scope():
 
 class ProviderFailureOutcomeTests(unittest.TestCase):
     def test_gemini_http_status_is_preserved_when_fallback_is_unavailable(self):
-        for status in (400, 401, 403, 429, 500, 502, 503, 504):
+        for status in (400, 401, 500, 502, 503, 504):
             with self.subTest(status=status):
                 scope = provider_scope()
                 scope["requests"].post = lambda *_args, **_kwargs: types.SimpleNamespace(
@@ -54,13 +54,57 @@ class ProviderFailureOutcomeTests(unittest.TestCase):
                         ["Infinite Health"], "Japanese", "無限体力", [("Gemini", scope["_call_gemini"])],
                     )
                 self.assertEqual(caught.exception.status_code, status)
-                expected = ("deferred", "TRANSLATION_API_TEMPORARY", 1800) if status == 429 or status >= 500 else ("blocked", "TRANSLATION_PERMANENT", 0)
+                expected = ("deferred", "TRANSLATION_API_TEMPORARY", 1800) if status >= 500 else ("blocked", "TRANSLATION_PERMANENT", 0)
                 self.assertEqual(scope["retry_failure_policy"](caught.exception), expected)
                 self.assertIn(f"status={status}", output.getvalue())
                 self.assertNotIn("fixture-only", output.getvalue())
                 self.assertNotIn("generativelanguage.googleapis.com", output.getvalue())
                 self.assertNotIn("DO_NOT_LOG", output.getvalue())
                 self.assertNotIn("NO_LOG", output.getvalue())
+
+    def test_gemini_http_quota_403_and_429_raise_quota_error_and_use_45s_timeout(self):
+        for status in (403, 429):
+            with self.subTest(status=status):
+                scope = provider_scope()
+                seen_timeouts = []
+
+                def post(*_args, **kwargs):
+                    seen_timeouts.append(kwargs.get("timeout"))
+                    return types.SimpleNamespace(
+                        status_code=status, text="response=DO_NOT_LOG body_secret=NO_LOG",
+                    )
+
+                scope["requests"].post = post
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), self.assertRaises(scope["TranslationQuotaError"]) as caught:
+                    scope["_translate_via_llm_with_fallback"](
+                        ["Infinite Health"], "Japanese", "無限体力", [("Gemini", scope["_call_gemini"])],
+                    )
+                self.assertEqual(seen_timeouts, [45])
+                self.assertEqual(caught.exception.reason_code, "PROVIDER_HTTP_QUOTA")
+                self.assertEqual(caught.exception.status_code, status)
+                self.assertEqual(scope["retry_failure_policy"](caught.exception), ("deferred", "TRANSLATION_QUOTA", 86400))
+                self.assertIn("quota_reason=PROVIDER_HTTP_QUOTA", output.getvalue())
+                self.assertIn(f"status={status}", output.getvalue())
+                self.assertNotIn("fixture-only", output.getvalue())
+                self.assertNotIn("DO_NOT_LOG", output.getvalue())
+                self.assertNotIn("NO_LOG", output.getvalue())
+
+    def test_openai_call_uses_45s_timeout(self):
+        scope = provider_scope()
+        seen_timeouts = []
+
+        def post(*_args, **kwargs):
+            seen_timeouts.append(kwargs.get("timeout"))
+            return types.SimpleNamespace(
+                status_code=200,
+                json=lambda: {"choices": [{"message": {"content": '{"line_0":"무한 체력"}'}}]},
+            )
+
+        scope["requests"].post = post
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(scope["_call_openai"](["Infinite Health"], "prompt", 0.7), ["무한 체력"])
+        self.assertEqual(seen_timeouts, [45])
 
     def test_gemini_quota_without_fallback_remains_quota(self):
         scope = provider_scope()

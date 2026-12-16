@@ -559,7 +559,7 @@ class ReprocessQueueSafetyTests(unittest.TestCase):
         self.assertIn('--recover-internal-quota-trainer "$RECOVERY_TRAINER"', workflow)
         self.assertNotIn('--recover-internal-quota-trainer "${{', workflow)
         self.assertIn("--discovery-limit 3", workflow)
-        self.assertIn("recover_translation_integrity.py --apply --provider gemini --limit 1", workflow)
+        self.assertIn("recover_translation_integrity.py --apply --provider gemini --limit 3", workflow)
         self.assertIn("validate-inputs:", workflow)
         self.assertIn("needs: [validate-inputs, crawl]", workflow)
         self.assertIn("needs.validate-inputs.result == 'success'", workflow)

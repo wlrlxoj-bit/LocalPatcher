@@ -170,6 +170,50 @@ class IntegrityClaimOutcomeTests(unittest.TestCase):
         self.assertEqual(revalidated, [])
         self.assertEqual(db.calls[-1][1]["p_failure_code"], "RECOVERY_BATCH_APPLY_FAILED")
 
+    def test_already_complete_four_locale_trainer_completes_instead_of_blocking(self):
+        process, claim, base_rows, translated, revalidated = worker_fixture()
+        complete_rows = [
+            {**base_rows[0], "id": idx + 1, "language_code": locale, "translated_text": label}
+            for idx, (locale, label) in enumerate((
+                ("ko", "Num 1 - 체력"), ("ja", "Num 1 - 体力"),
+                ("de", "Num 1 - Gesundheit"), ("es", "Num 1 - Salud"),
+            ))
+        ]
+        db = FakeDb(complete_rows)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            outcome = process(db, claim, "gemini")
+        self.assertEqual(outcome, "completed")
+        self.assertEqual(db.state, "completed")
+        self.assertEqual(translated, [])
+        self.assertEqual(revalidated, [])
+        self.assertEqual(db.calls[-1][0], "finish_translation_integrity_recovery_v2")
+        self.assertEqual(db.calls[-1][1]["p_state"], "completed")
+        self.assertIsNone(db.calls[-1][1]["p_failure_code"])
+
+    def test_incomplete_four_locale_coverage_still_blocks_with_option_coverage_incomplete(self):
+        process, claim, base_rows, translated, _revalidated = worker_fixture()
+        # option_count는 2인데 승인 원문 옵션은 1개뿐인 경우와 번역문이 비어 있는 경우 모두 차단한다.
+        full_locale_rows = [
+            {**base_rows[0], "id": idx + 1, "language_code": locale, "translated_text": label}
+            for idx, (locale, label) in enumerate((
+                ("ko", "Num 1 - 체력"), ("ja", "Num 1 - 体力"),
+                ("de", "Num 1 - Gesundheit"), ("es", "Num 1 - Salud"),
+            ))
+        ]
+        for label, rows_case, claim_case in (
+            ("short_option_count", full_locale_rows, {**claim, "option_count": 2}),
+            ("blank_translated_text", [{**row, "translated_text": "   " if row["language_code"] == "es" else row["translated_text"]} for row in full_locale_rows], claim),
+        ):
+            with self.subTest(case=label):
+                db = FakeDb(rows_case)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    outcome = process(db, claim_case, "gemini")
+                self.assertEqual(outcome, "blocked")
+                self.assertEqual(db.state, "blocked")
+                self.assertEqual(translated, [])
+                self.assertEqual(db.calls[-1][1]["p_failure_code"], "OPTION_COVERAGE_INCOMPLETE")
+
 
 class IntegrityRunOutcomeTests(unittest.TestCase):
     def run_main(self, outcome):

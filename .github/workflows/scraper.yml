@@ -213,7 +213,7 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install requests beautifulsoup4 pefile supabase python-dotenv
-    - name: Recover one verified missing translation slot
+    - name: Recover verified missing translation slots
       env:
         NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
         SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -222,4 +222,4 @@ jobs:
         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         PATCHER_REVALIDATE_URL: https://localpatcher.com/api/internal/revalidate-patcher
         PATCHER_REVALIDATE_SECRET: ${{ secrets.PATCHER_REVALIDATE_SECRET }}
-      run: python scripts/recover_translation_integrity.py --apply --provider gemini --limit 1
+      run: python scripts/recover_translation_integrity.py --apply --provider gemini --limit 3
