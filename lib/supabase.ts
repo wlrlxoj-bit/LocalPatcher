@@ -523,12 +523,43 @@ function compareVersionParts(left: number[], right: number[]): number {
   return 0;
 }
 
-/** version_str의 마지막 버전 끝점을 기준으로 최신 트레이너를 안정적으로 정렬합니다. */
-export function sortTrainersLatestFirst<T extends { id: number; version_str: string }>(trainers: T[]): T[] {
-  return [...trainers].sort((left, right) =>
-    compareVersionParts(parseVersion(left.version_str), parseVersion(right.version_str)) ||
-    right.id - left.id
-  );
+// 2026-06-28~29 초기 백필(아카이브 구간)은 구버전들이 역순 삽입되었으므로 버전 끝점 비교가 필요하지만,
+// 2026-07-01 UTC 이후 실시간 수집은 FLiNG 최신 바이너리를 시간순으로 적재합니다.
+const LIVE_SCRAPE_ERA_START_MS = Date.parse('2026-07-01T00:00:00Z');
+
+function parseTrainerCreatedAtMs(createdAt: string | null | undefined): number | null {
+  if (typeof createdAt !== 'string' || !createdAt.trim()) return null;
+  const normalized = createdAt.trim();
+  // PostgreSQL timestamp without time zone('YYYY-MM-DD HH:MM:SS...')은 UTC로 해석합니다.
+  const hasTimezone = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(normalized);
+  const isoCandidate = hasTimezone ? normalized : `${normalized.replace(' ', 'T')}Z`;
+  const parsed = Date.parse(isoCandidate);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * 실시간 수집 구간(2026-07-01 UTC 이후)을 아카이브 백필 구간보다 우선하고,
+ * 실시간 구간 내부는 created_at 최신순, 동률 또는 아카이브 구간은 version_str 끝점과 id 역순으로 정렬합니다.
+ */
+export function sortTrainersLatestFirst<
+  T extends { id: number; version_str: string; created_at?: string | null }
+>(trainers: T[]): T[] {
+  return [...trainers].sort((left, right) => {
+    const leftMs = parseTrainerCreatedAtMs(left.created_at);
+    const rightMs = parseTrainerCreatedAtMs(right.created_at);
+    const leftIsLive = leftMs !== null && leftMs >= LIVE_SCRAPE_ERA_START_MS;
+    const rightIsLive = rightMs !== null && rightMs >= LIVE_SCRAPE_ERA_START_MS;
+    if (leftIsLive !== rightIsLive) {
+      return rightIsLive ? 1 : -1;
+    }
+    if (leftIsLive && rightIsLive && leftMs !== rightMs) {
+      return rightMs - leftMs;
+    }
+    return (
+      compareVersionParts(parseVersion(left.version_str), parseVersion(right.version_str)) ||
+      right.id - left.id
+    );
+  });
 }
 
 /** 게임별 캐시 키·태그를 함께 지정해 신규 버전과 공개 매핑의 갱신 시점을 맞춥니다. */

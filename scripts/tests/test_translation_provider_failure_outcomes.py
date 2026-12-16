@@ -20,6 +20,7 @@ class ConnectionError(Exception):
 def provider_scope():
     """실제 공급자·fallback 함수를 월 설정·DB 없는 가짜 네트워크에 연결한다."""
     names = ["TranslationQuotaError", "TranslationProviderError", "retry_failure_policy",
+             "reset_gemini_quota_circuit_breaker", "_normalize_literal_newlines_for_source",
              "_parse_indexed_translations", "_call_gemini", "_call_openai", "_call_openai_fallback", "_call_azure",
              "openai_automation_fallback_available", "translation_providers",
              "_translate_via_llm_with_fallback"]
@@ -34,6 +35,8 @@ def provider_scope():
         "_chunk_translation_items": lambda lines: [lines],
         "_build_llm_prompt": lambda *_args: "fixture-prompt",
         "last_llm_provider": None,
+        "_GEMINI_QUOTA_EXHAUSTED_IN_RUN": False,
+        "_GEMINI_QUOTA_CIRCUIT_LOGGED": False,
         "time": types.SimpleNamespace(sleep=lambda *_args: None),
     })
     # 클래스에는 __globals__가 없으므로 같은 모듈 scope를 실제 함수에서 얻는다.
@@ -195,11 +198,52 @@ class ProviderFailureOutcomeTests(unittest.TestCase):
         scope["requests"].post = post
         with contextlib.redirect_stdout(io.StringIO()):
             for _ in range(9):
+                # 402/403/429 세 상태 모두 보조 경로로 넘어가며 옛 요청·문자 수 상한을 넘는지 검증한다.
+                scope["reset_gemini_quota_circuit_breaker"]()
                 self.assertEqual(scope["_translate_via_llm_with_fallback"](
                     ["a" * 1500], "Korean", "번역", scope["translation_providers"](),
                 ), ["번역"])
         self.assertEqual(calls, ["gemini", "openai"] * 9)
         self.assertEqual(scope["last_llm_provider"], "OpenAI Paid Fallback")
+
+    def test_gemini_quota_circuit_breaker_skips_gemini_on_subsequent_chunks(self):
+        scope = provider_scope()
+        calls = []
+
+        def post(url, **_kwargs):
+            if "generativelanguage.googleapis.com" in url:
+                calls.append("gemini")
+                return types.SimpleNamespace(status_code=429)
+            calls.append("openai")
+            return types.SimpleNamespace(status_code=200, json=lambda: {
+                "choices": [{"message": {"content": '{"line_0":"무한 체력"}'}}],
+            })
+
+        scope["requests"].post = post
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            first = scope["_translate_via_llm_with_fallback"](
+                ["Infinite Health"], "Korean", "무한 체력", scope["translation_providers"](),
+            )
+            second = scope["_translate_via_llm_with_fallback"](
+                ["Infinite Stamina"], "Korean", "무한 체력", scope["translation_providers"](),
+            )
+            third = scope["_translate_via_llm_with_fallback"](
+                ["Infinite Ammo"], "Korean", "무한 체력", scope["translation_providers"](),
+            )
+        self.assertEqual(first, ["무한 체력"])
+        self.assertEqual(second, ["무한 체력"])
+        self.assertEqual(third, ["무한 체력"])
+        self.assertEqual(calls, ["gemini", "openai", "openai", "openai"])
+        self.assertEqual(output.getvalue().count("[GEMINI_QUOTA_CIRCUIT_OPEN]"), 1)
+
+        # 회로차단기 초기화 후에는 Gemini를 다시 우선 시도한다.
+        scope["reset_gemini_quota_circuit_breaker"]()
+        with contextlib.redirect_stdout(io.StringIO()):
+            scope["_translate_via_llm_with_fallback"](
+                ["Infinite Mana"], "Korean", "무한 체력", scope["translation_providers"](),
+            )
+        self.assertEqual(calls, ["gemini", "openai", "openai", "openai", "gemini", "openai"])
 
     def test_timeout_and_connection_error_remain_transient_without_payload_logging(self):
         for error_type in (Timeout, ConnectionError):

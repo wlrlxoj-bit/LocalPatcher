@@ -533,9 +533,12 @@ def main():
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--limit", type=int, default=1)
     parser.add_argument("--provider", choices=("gemini", "azure", "openai_paid"), default="gemini")
+    parser.add_argument("--confirm-paid", action="store_true", help="OpenAI 유료 호출을 명시적으로 승인")
     args = parser.parse_args()
     if not args.apply or not 1 <= args.limit <= 10:
         parser.error("무결성 복구는 --apply와 --limit 1~10 범위로만 실행합니다")
+    if args.provider == "openai_paid" and not getattr(args, "confirm_paid", False):
+        parser.error("openai_paid 사용에는 --confirm-paid가 필요합니다")
     endpoint, key = os.getenv("NEXT_PUBLIC_SUPABASE_URL"), os.getenv("SUPABASE_SERVICE_ROLE_KEY")
     if not endpoint or not key:
         print("[INTEGRITY_QUEUE_UNAVAILABLE]")

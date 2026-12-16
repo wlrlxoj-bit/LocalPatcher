@@ -7,6 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs lib/server/translation/hash.test.mjs",
     "test:seo-contract": "node --test tests/seo-contract.test.mjs",
     "repair-translations": "npx tsx scripts/repair-translations.ts"
   },

@@ -29,9 +29,9 @@ def normalize_fling_slug(url_or_slug: str) -> str:
 
 
 def parse_trainer_version(download_text: str) -> tuple[str, int]:
-    """다운로드 표기에서 끝점 없는 버전 범위와 옵션 수를 반환한다."""
+    """다운로드 표기에서 끝점 없는 버전 범위(.x 와일드카드 포함)와 옵션 수를 반환한다."""
     version_match = re.search(
-        r"v\d+(?:\.\d+)*(?:-v\d+(?:\.\d+)*)?",
+        r"v\d+(?:\.\d+)*(?:\.x(?!\w))?(?:-v\d+(?:\.\d+)*(?:\.x(?!\w))?)?",
         download_text,
         flags=re.IGNORECASE,
     )
@@ -45,7 +45,7 @@ def _normalize_game_title(title: str) -> str:
     """제목 비교용으로 대소문자와 구두점만 정규화한다."""
     title = re.sub(r"\btrainer\b", "", title, flags=re.IGNORECASE)
     title = re.sub(
-        r"\bv\d+(?:\.\d+)*(?:-v\d+(?:\.\d+)*)?\b",
+        r"\bv\d+(?:\.\d+)*(?:\.x(?!\w))?(?:-v\d+(?:\.\d+)*(?:\.x(?!\w))?)?\b",
         "",
         title,
         flags=re.IGNORECASE,
