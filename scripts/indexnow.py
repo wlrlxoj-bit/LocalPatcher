@@ -108,8 +108,8 @@ def build_patcher_indexnow_urls(
     candidates: list[str] = []
     for locale in locales:
         if locale in INDEXNOW_LOCALES:
+            # 단일 게임 갱신 시 로케일 홈(/{locale}) 반복 크롤링을 유발하지 않도록 패처 상세 URL만 제출한다.
             candidates.append(f"https://{resolved_host}/{locale}/patcher/{clean_slug}")
-            candidates.append(f"https://{resolved_host}/{locale}")
 
     return filter_indexnow_urls(candidates, host=resolved_host)
 
@@ -296,7 +296,7 @@ def notify_indexnow_for_trainer(
     game_slug: str | None = None,
     host: str = DEFAULT_INDEXNOW_HOST,
 ) -> bool:
-    """트레이너 재검증 직후 색인 가능한 패처 상세 URL과 로케일 홈을 비차단으로 IndexNow에 알린다."""
+    """트레이너 재검증 직후 색인 가능한 패처 상세 URL만 비차단으로 IndexNow에 알린다."""
     try:
         resolved_slug = game_slug
         resolved_locales = list(locales) if locales is not None else None

@@ -159,13 +159,13 @@ test('backfill-seo.ts는 비어 있는 필드만 비파괴적으로 채우며 �
   });
 });
 
-test('maintenance.yml 워크플로는 update-covers.ts 이후 backfill-seo.ts --limit 25를 실행한다', async () => {
+test('maintenance.yml 워크플로는 update-covers.ts 이후 backfill-seo.ts --limit 50을 실행한다', async () => {
   const workflow = await read('.github/workflows/maintenance.yml');
   const coverIdx = workflow.indexOf('npx tsx scripts/update-covers.ts');
-  const backfillIdx = workflow.indexOf('npx tsx scripts/backfill-seo.ts --limit 25');
+  const backfillIdx = workflow.indexOf('npx tsx scripts/backfill-seo.ts --limit 50');
 
   assert.ok(coverIdx !== -1, 'update-covers.ts 실행 단계가 존재해야 합니다.');
-  assert.ok(backfillIdx !== -1, 'backfill-seo.ts --limit 25 실행 단계가 존재해야 합니다.');
+  assert.ok(backfillIdx !== -1, 'backfill-seo.ts --limit 50 실행 단계가 존재해야 합니다.');
   assert.ok(backfillIdx > coverIdx, 'backfill-seo.ts는 update-covers.ts 이후에 실행되어야 합니다.');
 
   const backfillStepBlock = workflow.slice(backfillIdx);

@@ -114,7 +114,8 @@ export async function GET(request: NextRequest) {
 
     const headers = { 'User-Agent': 'LocalPatcher/1.0 (contact@localpatcher.com)' };
     let gameID: string | null = null;
-    const appLookup = await fetch(`https://www.cheapshark.com/api/1.0/games?steamAppID=${appId}`, { headers, next: { revalidate: 3600 } });
+    // 응답은 SUCCESS_CACHE_HEADERS(s-maxage=3600)로 Vercel CDN에 캐시하므로 Data Cache 쓰기를 만들지 않습니다.
+    const appLookup = await fetch(`https://www.cheapshark.com/api/1.0/games?steamAppID=${appId}`, { headers, cache: 'no-store' });
     if (!appLookup.ok) return priceResponse({ success: false, error: 'PRICE_UPSTREAM_UNAVAILABLE' }, 502);
     if (appLookup.ok) {
       const games: unknown = await appLookup.json();
@@ -122,7 +123,7 @@ export async function GET(request: NextRequest) {
     }
     let deals: Record<string, unknown>[] = [];
     if (gameID) {
-      const details = await fetch(`https://www.cheapshark.com/api/1.0/games?id=${encodeURIComponent(gameID)}`, { headers, next: { revalidate: 3600 } });
+      const details = await fetch(`https://www.cheapshark.com/api/1.0/games?id=${encodeURIComponent(gameID)}`, { headers, cache: 'no-store' });
       if (!details.ok) return priceResponse({ success: false, error: 'PRICE_UPSTREAM_UNAVAILABLE' }, 502);
       if (details.ok) {
         const payload: unknown = await details.json();

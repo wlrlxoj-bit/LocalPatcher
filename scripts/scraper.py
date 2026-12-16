@@ -181,12 +181,13 @@ def complete_translation_retry(db, trainer_id, language_code):
     return False
 
 
-def revalidate_patcher_after_automation(trainer_id, db=None):
+def revalidate_patcher_after_automation(trainer_id, db=None, notify_indexnow=True):
     """저장 완료한 trainer의 공개 페이지와 sitemap ISR을 웹훅으로 갱신한다.
 
     웹훅이 미설정·비200·네트워크 오류로 실패하면 DB RPC로 패처 인덱스 스냅샷과
     재검증 outbox를 직접 갱신해 노출 누락을 막는다. 응답 본문·URL·예외 원문은
-    로그에 남기지 않는다.
+    로그에 남기지 않는다. 미승인 신규 트레이너 삽입 등 비색인 동기화 시에는
+    `notify_indexnow=False`로 호출해 IndexNow 알림을 생략한다.
     """
     if type(trainer_id) is not int or trainer_id <= 0:
         return False
@@ -235,12 +236,13 @@ def revalidate_patcher_after_automation(trainer_id, db=None):
         except Exception:
             print(f"[PATCHER_REVALIDATE_FALLBACK_FAILED] trainer={trainer_id}")
             return False
-    indexnow_notifier = globals().get("notify_indexnow_for_trainer")
-    if callable(indexnow_notifier):
-        try:
-            indexnow_notifier(trainer_id, db=db)
-        except Exception:
-            pass
+    if notify_indexnow:
+        indexnow_notifier = globals().get("notify_indexnow_for_trainer")
+        if callable(indexnow_notifier):
+            try:
+                indexnow_notifier(trainer_id, db=db)
+            except Exception:
+                pass
     return True
 
 # Dictionary of common trainer translations for cost-free instant translation mapping
@@ -1881,6 +1883,7 @@ def scrape_and_patch_trainer(
                         outcome_reporter("blocked", "SOURCE_OPTION_INCOMPLETE")
                     continue
                 
+                trainer_inserted = False
                 if trainer_id is None:
                     game_row = find_game_by_canonical_slug(db, post['slug'], game_title_en)
                     if game_row:
@@ -1917,6 +1920,7 @@ def scrape_and_patch_trainer(
                         had_eligible_failure = True
                         continue
                     trainer_id = insert_trainer.data[0]['id']
+                    trainer_inserted = True
                 
                 # Run translation engine
                 # 자동 초안은 승인된 기존 매핑을 절대 덮어쓰지 않는 DB RPC로 저장한다.
@@ -2017,8 +2021,14 @@ def scrape_and_patch_trainer(
                         trainer_ok = False
                 
                 print(f"[번역 결과] trainer={trainer_id} game={game_id} success={trainer_ok}")
-                if trainer_ok or any_locale_approved:
-                    revalidate_patcher_after_automation(trainer_id, db=db)
+                # 신규 트레이너 삽입 후 모든 언어가 미승인이더라도 스냅샷을 즉시 동기화해
+                # sitemap과 noindex 불일치를 막고, IndexNow는 승인된 경우에만 호출한다.
+                if trainer_ok or any_locale_approved or trainer_inserted:
+                    revalidate_patcher_after_automation(
+                        trainer_id,
+                        db=db,
+                        notify_indexnow=(trainer_ok or any_locale_approved),
+                    )
                 any_registered = any_registered or trainer_ok
                 if not trainer_ok:
                     had_eligible_failure = True

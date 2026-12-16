@@ -12,7 +12,8 @@ import PatcherLinkDirectory from '@/components/PatcherLinkDirectory';
 import { canonicalizeListedGameSlug } from '@/lib/game-slug-aliases';
 import { getEligiblePatcherSlugsForListedGames } from '@/lib/content-eligibility';
 
-export const revalidate = 86400;
+// 홈 페이지는 2일 ISR로 캐시해 크롤러 재방문에 의한 ISR 쓰기 누적을 줄입니다.
+export const revalidate = 172800;
 
 async function GamesFetcher({ locale }: { locale: Locale }) {
   const gamesData = await getGamesWithTrainers();

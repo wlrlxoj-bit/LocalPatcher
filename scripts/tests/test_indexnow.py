@@ -232,12 +232,48 @@ class IndexNowUnitTests(unittest.TestCase):
             submitted_urls,
             [
                 "https://localpatcher.com/ko/patcher/elden-ring",
-                "https://localpatcher.com/ko",
                 "https://localpatcher.com/ja/patcher/elden-ring",
-                "https://localpatcher.com/ja",
             ],
         )
         self.assertIn("[INDEXNOW_DEFERRED] reason=http_422", stdout.getvalue())
+
+    def test_build_patcher_indexnow_urls_excludes_bare_locale_homepages(self):
+        urls = self.indexnow.build_patcher_indexnow_urls("elden-ring", ["ko", "ja", "de", "es", "en"])
+        self.assertEqual(
+            urls,
+            [
+                "https://localpatcher.com/ko/patcher/elden-ring",
+                "https://localpatcher.com/ja/patcher/elden-ring",
+                "https://localpatcher.com/de/patcher/elden-ring",
+                "https://localpatcher.com/es/patcher/elden-ring",
+            ],
+        )
+        for locale in ("ko", "ja", "de", "es"):
+            self.assertNotIn(f"https://localpatcher.com/{locale}", urls)
+
+    def test_scraper_revalidation_skips_indexnow_when_notify_indexnow_is_false(self):
+        tree = ast.parse(SCRAPER_SOURCE.read_text(encoding="utf-8"))
+        fn = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "revalidate_patcher_after_automation"
+        )
+        revalidate_post = mock.Mock(return_value=types.SimpleNamespace(status_code=200, text="ok"))
+        notifier_mock = mock.Mock(return_value=True)
+        scope = {
+            "PATCHER_REVALIDATE_URL": "https://localpatcher.com/api/internal/revalidate-patcher",
+            "PATCHER_REVALIDATE_SECRET": "test-secret",
+            "requests": types.SimpleNamespace(post=revalidate_post, RequestException=Exception),
+            "notify_indexnow_for_trainer": notifier_mock,
+        }
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(SCRAPER_SOURCE), "exec"), scope)
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            ok = scope["revalidate_patcher_after_automation"](42, db=mock.Mock(), notify_indexnow=False)
+
+        self.assertTrue(ok)
+        revalidate_post.assert_called_once()
+        notifier_mock.assert_not_called()
 
     def test_notify_indexnow_fails_closed_when_snapshot_has_no_indexable_rows(self):
         for case_label, snapshot_rows in (
